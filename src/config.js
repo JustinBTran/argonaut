@@ -18,7 +18,8 @@ const ADDRESS = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 const FIELDS = ["venueUrl", "rpcUrl", "keyFile", "feed", "secondFeed", "maxFeedGapBps", "maxJumpBps", "pairs"];
 const SIDES = ["both", "buy", "sell"];
 const PAIR_FIELDS = ["chain", "pair", "sides", "spreadBps", "baseAccount", "quoteAccount", "size"];
-const FEED_FIELDS = ["type", "url"];
+const HTTP_FIELDS = ["url", "path", "timePath", "headers"];
+const FEED_FIELDS = ["type", ...HTTP_FIELDS, "everySec", "maxAgeSec"];
 
 function onlyKnown(object, known, where) {
   if (!object || typeof object !== "object" || Array.isArray(object)) throw new Error(`${where} must be an object`);
@@ -70,11 +71,45 @@ function bps(value, fallback, where) {
   return value;
 }
 
-function readFeed(feed, where) {
+function seconds(value, fallback, { min, max }, where) {
+  if (value === undefined) return fallback;
+  if (!Number.isInteger(value) || value < min || value > max) throw new Error(`${where} must be a whole number between ${min} and ${max}`);
+  return value;
+}
+
+/** Where a rate comes from, with how often to ask and how old an answer may get. */
+function readFeed(feed, where, env) {
   onlyKnown(feed, FEED_FIELDS, where);
   if (!FEED_TYPES.includes(feed.type)) throw new Error(`${where}.type must be one of ${FEED_TYPES.join(", ")}`);
-  if (feed.type === "http" && !feed.url) throw new Error(`${where} is of type "http" and needs a url`);
-  return { ...feed };
+  const http = feed.type === "http";
+  for (const field of HTTP_FIELDS) {
+    if (!http && feed[field] !== undefined) throw new Error(`${where}.${field} is only for a source of type "http"`);
+  }
+  if (http) {
+    if (!/^https?:\/\//.test(String(feed.url))) throw new Error(`${where}.url should be the web address your rate comes from`);
+    const headers = feed.headers === undefined ? {} : feed.headers;
+    if (!headers || typeof headers !== "object" || Object.values(headers).some((v) => typeof v !== "string")) {
+      throw new Error(`${where}.headers must be an object of text values`);
+    }
+    for (const field of ["path", "timePath"]) {
+      if (feed[field] !== undefined && (typeof feed[field] !== "string" || !feed[field])) throw new Error(`${where}.${field} should look like "data.rate"`);
+    }
+    const asks = `${feed.url} ${feed.path || ""}`;
+    if (!feed.path && (feed.timePath || /\{(BASE|QUOTE|CURRENCY)\}/.test(asks))) {
+      throw new Error(`${where} needs a path, which says where the rate is in the answer`);
+    }
+    // Without one of these, every pair would be given the same number.
+    if (feed.path && !/\{CURRENCY\}/.test(asks) && !(/\{BASE\}/.test(asks) && /\{QUOTE\}/.test(asks))) {
+      throw new Error(`${where} must use {CURRENCY}, or both {BASE} and {QUOTE}, in its url or path`);
+    }
+    if (`${asks} ${Object.values(headers).join(" ")}`.includes("{KEY}") && !env.RATE_API_KEY) {
+      throw new Error(`${where} uses {KEY}, so set RATE_API_KEY`);
+    }
+  }
+  const everySec = seconds(feed.everySec, http ? 10 : 3, { min: 1, max: 900 }, `${where}.everySec`);
+  const maxAgeSec = seconds(feed.maxAgeSec, Math.max(20, everySec * 3), { min: 2, max: 3600 }, `${where}.maxAgeSec`);
+  if (maxAgeSec <= everySec) throw new Error(`${where}.maxAgeSec must be more than everySec, or the rate is too old before it is read again`);
+  return { ...feed, everySec, maxAgeSec };
 }
 
 /** `accountsRequired` is off for a dry run, so somebody can see prices before opening accounts. */
@@ -87,9 +122,10 @@ function loadConfig(file, { env = process.env, accountsRequired = true } = {}) {
   const twice = names.find((n, i) => names.indexOf(n) !== i);
   if (twice) throw new Error(`${file} lists ${twice} twice`);
 
-  const feed = readFeed(raw.feed || { type: "coinbase" }, "feed");
-  const secondFeed = raw.secondFeed ? readFeed(raw.secondFeed, "secondFeed") : null;
-  if (secondFeed && secondFeed.type === feed.type && secondFeed.url === feed.url) {
+  if (!raw.feed) throw new Error(`${file} needs a feed: where your rate comes from. See "Choose your rate" in the README`);
+  const feed = readFeed(raw.feed, "feed", env);
+  const secondFeed = raw.secondFeed ? readFeed(raw.secondFeed, "secondFeed", env) : null;
+  if (secondFeed && secondFeed.type === feed.type && secondFeed.url === feed.url && secondFeed.path === feed.path) {
     throw new Error("feed and secondFeed are the same source, so comparing them checks nothing");
   }
   const maxJumpBps = bps(raw.maxJumpBps, MAX_JUMP_BPS, "maxJumpBps");
@@ -101,6 +137,7 @@ function loadConfig(file, { env = process.env, accountsRequired = true } = {}) {
     rpcUrl: env.SOLANA_RPC_URL || raw.rpcUrl || DEFAULT_RPC,
     apiKey: env.HOYENA_MAKER_API_KEY || null,
     pythApiKey: env.PYTH_API_KEY || null,
+    rateApiKey: env.RATE_API_KEY || "",
     keyFile: path.resolve(path.dirname(file), raw.keyFile || "argonaut-key.json"),
     feed, secondFeed, pairs, maxJumpBps,
     maxFeedGapBps: bps(raw.maxFeedGapBps, DIVERGENCE_BPS, "maxFeedGapBps"),

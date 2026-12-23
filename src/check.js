@@ -17,7 +17,7 @@ async function check(config, { signer, readAccounts = readTokenAccounts, feeds =
   for (const p of config.pairs) {
     const human = (rate) => shiftDecimal(rate, p.baseDecimals - p.quoteDecimals);
     const first = feeds.feed.rate(p.pair);
-    say(!!first, first ? `${p.pair}: ${config.feed.type} says ${human(first)}` : `${p.pair}: no rate from ${config.feed.type}`,
+    say(!!first, first ? `${p.pair}: ${config.feed.type} says 1 ${p.base} is worth ${human(first)} ${p.quote}` : `${p.pair}: no rate from ${config.feed.type}`,
       "Check the feed settings and your network. Without a rate the desk will not quote.");
     if (!feeds.second) continue;
     const second = feeds.second.rate(p.pair);

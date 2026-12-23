@@ -1,6 +1,6 @@
 {
   "keyFile": "argonaut-key.json",
-  "feed": { "type": "coinbase" },
+  "feed": { "type": "http", "url": "YOUR_RATE_URL" },
   "maxJumpBps": 50,
   "pairs": [
     {

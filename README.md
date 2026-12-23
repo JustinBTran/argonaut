@@ -20,15 +20,64 @@ git clone https://github.com/JustinBTran/argonaut
 cd argonaut
 npm install
 node cli.js init
+```
+
+`init` makes a signing key and an `argonaut.json`. Set `feed` in that file to
+[your rate source](#choose-your-rate), then see the prices you would quote:
+
+```
 node cli.js run --dry-run
 ```
 
-`init` makes a signing key and an `argonaut.json`. The dry run prints the prices you would quote, from
-live rates. It sends nothing and needs no account or funds:
+It sends nothing and needs no account or funds:
 
 ```json
 {"event":"would_quote","chain":"solana","pair":"XSGD/USDC","buy":{"price":"0.767565","size":"100"},"sell":{"price":"0.769872","size":"100"}}
 ```
+
+## Choose your rate
+
+Argonaut quotes your spread around a market rate that **you** choose. There is no default. Check that
+your source's terms allow this use: many do not let you build prices from their data or pass it on.
+
+**An API you already use.** Say where the rate is, and Argonaut fills in the currency codes (XSGD is
+`SGD`, USDC is `USD`):
+
+```json
+"feed": {
+  "type": "http",
+  "url": "https://rates.example.com/latest?from={BASE}&to={QUOTE}",
+  "path": "data.rate",
+  "timePath": "data.updated_at",
+  "headers": { "authorization": "Bearer {KEY}" }
+}
+```
+
+| | |
+|---|---|
+| `{BASE}`, `{QUOTE}` | For a source that gives a rate between two currencies. It should be how much `{QUOTE}` one `{BASE}` buys. |
+| `{CURRENCY}` | For a source that gives each currency per US dollar, like `"path": "rates.{CURRENCY}"`. |
+| `{KEY}` | Replaced with `RATE_API_KEY` from your `.env` file, to keep your key out of the settings. |
+| `timePath` | Where the source says when its rate is from. Without it, the bot cannot tell if the source is repeating an old rate. |
+| `everySec` | How often to ask, in seconds. 10 unless you set it. Raise it if your plan limits requests. |
+| `maxAgeSec` | Stop quoting when the rate is older than this. Three times `everySec` unless you set it, and at least 20. |
+
+**Your own server.** Leave out `path`, and return this. The last two are optional:
+
+```json
+{ "rates": { "XSGD/USDC": "0.7687" }, "timestamp": 1797969475000, "degraded": false }
+```
+
+**Pyth.** `"feed": { "type": "pyth" }`, with `PYTH_API_KEY` in `.env`. It stops when the currency
+market closes for the weekend. The key is
+[paid after a trial](https://docs.pyth.network/price-feeds/core/upgrade/preparing).
+
+**Coinbase.** `"feed": { "type": "coinbase" }`. It needs no key and gives no timestamp. Read
+[Coinbase's market data terms](https://www.coinbase.com/legal/market_data) first, because they restrict
+making prices from its data.
+
+Look at the prices in the dry run before going further. If they are upside down, swap `{BASE}` and
+`{QUOTE}`.
 
 ## Go live
 
@@ -87,18 +136,12 @@ The rest apply to every pair:
 
 | | Default | |
 |---|---|---|
-| `feed` | `coinbase` | Where your price comes from. |
+| `feed` | | [Where your rate comes from](#choose-your-rate). |
 | `maxJumpBps` | 50 | Stop quoting a pair when its rate moves more than this within five minutes. It starts again once the rate has held steady for five minutes. You can lower it but not raise it. |
-| `secondFeed` | none | A second source to compare the first with. |
+| `secondFeed` | none | A second source to compare the first with, set up the same way. |
 | `maxFeedGapBps` | 100 | With a `secondFeed`, stop quoting while the two are further apart than this. |
 | `keyFile` | `argonaut-key.json` | The bot's signing key. |
 | `venueUrl`, `rpcUrl` | Hoyena, public Solana | |
-
-| Feed | |
-|---|---|
-| `coinbase` | Live, no key. It carries no timestamp, so the bot cannot tell if Coinbase's own rate is old. |
-| `pyth` | Live and timestamped, so the bot stops when the currency market closes for the weekend. Needs `PYTH_API_KEY`, which is [paid after a trial](https://docs.pyth.network/price-feeds/core/upgrade/preparing). |
-| `http` | Your own, at `url`. Return `{"rates":{"USDC/IDRX":"18414.34"},"timestamp":1797969475000,"degraded":false}`. The last two are optional. |
 
 ## Keep it running
 
