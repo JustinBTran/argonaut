@@ -6,8 +6,13 @@
 // maker that signs whatever it is handed has written a blank cheque against its own inventory.
 //
 // So nothing here trusts the message, including the parts that look like bookkeeping. The checks
-// are deliberately about the maker's own accounts rather than about the swap being sensible: a
+// are deliberately about the maker's own exposure rather than about the swap being sensible: a
 // transaction can be a perfectly ordinary swap and still take more from the maker than agreed.
+//
+// They are also written as properties of the bytes rather than as lists of what is allowed to be
+// in them. A list of permitted programs has to be updated whenever a wallet ships a new habit,
+// and until it is, every maker behind that wallet is declining real fills. See THE RULE in
+// `inspect` for the property that replaced the list.
 //
 // This is meant to be read by the people running a maker, and to be run by them unmodified.
 // It takes a transaction and the fill that was agreed, and answers pass or a named reason. It
@@ -53,7 +58,7 @@ const REASONS = {
   MANY_INCOMING_TRANSFERS: "more_than_one_transfer_pays_the_maker",
   INCOMING_WRONG_MINT: "incoming_transfer_has_the_wrong_mint",
   INCOMING_SHORT: "incoming_transfer_is_less_than_agreed",
-  MAKER_ACCOUNT_TOUCHED_ELSEWHERE: "another_instruction_touches_a_maker_account",
+  MAKER_AUTHORITY_ELSEWHERE: "another_instruction_can_act_as_the_maker",
   DURABLE_NONCE: "message_uses_a_durable_nonce",
   STALE_BLOCKHASH: "blockhash_is_not_recent",
   TOKEN_2022: "mint_is_token_2022",
@@ -167,6 +172,32 @@ function inspect(message, expect, { recentBlockhashes, lookupTables }) {
     accounts: ix.accountKeyIndexes.map((n) => resolved[n] || null),
     data: Buffer.from(ix.data),
   }));
+  // THE RULE the two broad checks below are built on, and the reason neither carries a list of
+  // permitted programs.
+  //
+  // An instruction can move the maker's tokens only if the maker's signing key appears in THAT
+  // instruction's own account list. Two runtime rules give this, and neither is a claim about how
+  // some particular program behaves:
+  //
+  //   - Only an account's owning program can mutate it. A token account named by anything other
+  //     than SPL Token is being read. The units in it can only move by SPL Token's own hand.
+  //   - A program receives signer privilege for an account only if that account is a signer in
+  //     the message AND appears in the instruction it was invoked with. So a program that was not
+  //     handed the maker's key cannot call SPL Token with the maker as authority, whatever it is.
+  //
+  // The maker's key is also a System-owned account holding SOL, and draining that likewise needs
+  // it as a signer, so the one rule covers both.
+  //
+  // What this deliberately permits: any instruction, from any program, naming the maker's TOKEN
+  // ACCOUNTS. A wallet's assertion program reads the maker's balance to check the trade came out
+  // as it simulated. So will the next one, from a program nobody has written yet -- and it passes
+  // without a release, which is the whole point of stating a property instead of a list.
+  //
+  // An account from a lookup table cannot be the maker's signing key in the sense that matters: a
+  // v0 message can only name signers among its static keys, so a table entry that happens to
+  // repeat the key carries no signer privilege and cannot act as the maker.
+  const actsAsMaker = (ix) => ix.accounts.some((a) => a === makerKey);
+
   const first = instructions.find((ix) => ix.programId !== COMPUTE_BUDGET_PROGRAM);
   if (first && first.programId === SYSTEM_PROGRAM && first.data.length && first.data[0] === SYS_ADVANCE_NONCE) {
     return FillCheck.fail(REASONS.DURABLE_NONCE);
@@ -201,7 +232,11 @@ function inspect(message, expect, { recentBlockhashes, lookupTables }) {
   // useless to the person reading the reason.
   const unnameable = [];
   for (const [i, ix] of instructions.entries()) {
-    if (ix.programId === COMPUTE_BUDGET_PROGRAM) continue;
+    // Only where a nameless account can change the answer: an instruction that could act as the
+    // maker, and a token instruction, whose accounts are how the two agreed transfers are
+    // identified at all. Everywhere else an unnamed account is one this does not need to name --
+    // it cannot be the signing key, and naming a maker token account is permitted anyway.
+    if (!actsAsMaker(ix) && ix.programId !== TOKEN_PROGRAM && ix.programId !== TOKEN_2022_PROGRAM) continue;
     const blind = message.compiledInstructions[i].accountKeyIndexes
       .filter((n) => resolved[n] === null || resolved[n] === undefined);
     if (blind.length) unnameable.push(`instruction ${i} uses ${blind.length} account(s) this cannot name`);
@@ -293,22 +328,25 @@ function inspect(message, expect, { recentBlockhashes, lookupTables }) {
     return FillCheck.fail(REASONS.INCOMING_SHORT, `${got.amount} is less than ${expect.receive.amount}`);
   }
 
-  // CHECK 8 -- nothing else goes near a maker account.
+  // CHECK 8 -- nothing else can act as the maker.
   //
   // The last and broadest check, and the one that catches what the others were not written for.
-  // The two transfers above are accounted for; any OTHER instruction mentioning a maker account
-  // is doing something to the maker that was never agreed, whatever it is.
+  // The two transfers above are accounted for; any OTHER instruction holding the maker's signing
+  // key is in a position to spend from the maker's accounts, and it was never agreed to.
+  //
+  // This replaced "any other instruction naming a maker ACCOUNT", which was the same check one
+  // step too wide: it refused a wallet's appended assertion for reading the maker's balance, and
+  // it could only be loosened by naming the assertion programs one at a time -- a list that goes
+  // stale the next time a wallet ships, with every maker on that wallet going dark at once. See
+  // THE RULE above for why reading a maker account grants nothing.
   const accountedFor = new Set([out.index, got.index]);
   for (const [i, ix] of instructions.entries()) {
     if (accountedFor.has(i)) continue;
-    if (ix.programId === COMPUTE_BUDGET_PROGRAM) continue;
-    const touched = ix.accounts.filter((a) => a && makerOwned.has(a));
-    if (touched.length) {
-      return FillCheck.fail(
-        REASONS.MAKER_ACCOUNT_TOUCHED_ELSEWHERE,
-        `instruction ${i} (${ix.programId}) touches ${touched.join(", ")}`,
-      );
-    }
+    if (!actsAsMaker(ix)) continue;
+    return FillCheck.fail(
+      REASONS.MAKER_AUTHORITY_ELSEWHERE,
+      `instruction ${i} (${ix.programId}) is handed the maker's signing key`,
+    );
   }
 
   return FillCheck.pass({

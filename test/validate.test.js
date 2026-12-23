@@ -264,7 +264,7 @@ describe("accounts the message does not write out in full", () => {
     expect(out.detail.lookupTables).to.equal(1);
   });
 
-  it("declines when only SOME of the tables were read", () => {
+  it("declines when only SOME of the tables feeding a token instruction were read", () => {
     const read = new w3.AddressLookupTableAccount({
       key: key("table-one"),
       state: { deactivationSlot: BigInt("18446744073709551615"), lastExtendedSlot: 0, lastExtendedSlotStartIndex: 0,
@@ -275,19 +275,38 @@ describe("accounts the message does not write out in full", () => {
       state: { deactivationSlot: BigInt("18446744073709551615"), lastExtendedSlot: 0, lastExtendedSlotStartIndex: 0,
                addresses: [key("vault-two")] },
     });
-    const leg = new w3.TransactionInstruction({
-      programId: key("some-amm-program"),
-      keys: [
-        { pubkey: key("vault-one"), isSigner: false, isWritable: true },
-        { pubkey: key("vault-two"), isSigner: false, isWritable: true },
-      ],
-      data: Buffer.from([1]),
+    // A token instruction, because that is where a nameless account changes the answer: an
+    // unnamed source could be a maker account, and a transfer this cannot see is a transfer it
+    // cannot count.
+    const leg = transferChecked({
+      source: key("vault-one"), mint: key("vault-two"), destination: key("vault-one"),
+      authority: USER, amount: "1", decimals: 0,
     });
     const tx = v0([makerPays(), userPays(), leg], { lookups: [read, unread] });
     const out = check(tx, AGREED, {
       lookupTables: { [read.key.toBase58()]: read.state.addresses.map((a) => a.toBase58()) },
     });
     expect(out.reason, "one unread table is enough").to.equal(REASONS.UNINSPECTABLE_ACCOUNTS);
+  });
+
+  // The other side of the same rule. An instruction from some other program, using accounts this
+  // cannot name, is not a decline: it was never handed the maker's signing key, so whatever those
+  // accounts are, it cannot spend the maker's. Declining it would mean a maker could not sign
+  // alongside any route whose tables it had not read -- a permanent cost for no gain.
+  it("allows an unread table feeding an instruction that cannot act as the maker", () => {
+    const unread = new w3.AddressLookupTableAccount({
+      key: key("amm-table"),
+      state: { deactivationSlot: BigInt("18446744073709551615"), lastExtendedSlot: 0, lastExtendedSlotStartIndex: 0,
+               addresses: [key("amm-vault")] },
+    });
+    const leg = new w3.TransactionInstruction({
+      programId: key("some-amm-program"),
+      keys: [{ pubkey: key("amm-vault"), isSigner: false, isWritable: true }],
+      data: Buffer.from([1]),
+    });
+    const tx = v0([makerPays(), userPays(), leg], { lookups: [unread] });
+    const out = check(tx, AGREED, { lookupTables: {} });
+    expect(out.ok, out.reason || "").to.equal(true);
   });
 
   it("is happy when the tables hold only accounts that are not the maker's", () => {
@@ -305,19 +324,36 @@ describe("accounts the message does not write out in full", () => {
   });
 });
 
-describe("anything else that goes near a maker account", () => {
-  // The broadest check, and the one written for what the others were not: whatever the
-  // instruction is, if it touches a maker account it was not agreed.
-  it("declines a second instruction touching a maker account", () => {
+describe("anything else that could act as the maker", () => {
+  // The broadest check: whatever the instruction is, if it holds the maker's signing key it is in
+  // a position to spend from the maker's accounts, and it was not agreed to.
+  it("declines a second instruction handed the maker's signing key", () => {
+    const nosy = new w3.TransactionInstruction({
+      programId: key("some-other-program"),
+      keys: [
+        { pubkey: MAKER_USDC, isSigner: false, isWritable: true },
+        { pubkey: MAKER, isSigner: true, isWritable: false },
+      ],
+      data: Buffer.from([1, 2, 3]),
+    });
+    const out = check(v0([makerPays(), userPays(), nosy]));
+    expect(out.ok).to.equal(false);
+    expect(out.reason).to.equal(REASONS.MAKER_AUTHORITY_ELSEWHERE);
+    expect(out.detail).to.match(/signing key/);
+  });
+
+  // The loosening this rule buys, and the reason it is sound: a program that is not the owner of
+  // a token account cannot mutate it, and one that was not handed the maker's key cannot call the
+  // token program as the maker. Naming the account gets it a read and nothing else. Refusing this
+  // is what forced a list of permitted programs, and the list is what breaks when a wallet ships.
+  it("allows an instruction that only names a maker token account", () => {
     const nosy = new w3.TransactionInstruction({
       programId: key("some-other-program"),
       keys: [{ pubkey: MAKER_USDC, isSigner: false, isWritable: true }],
       data: Buffer.from([1, 2, 3]),
     });
     const out = check(v0([makerPays(), userPays(), nosy]));
-    expect(out.ok).to.equal(false);
-    expect(out.reason).to.equal(REASONS.MAKER_ACCOUNT_TOUCHED_ELSEWHERE);
-    expect(out.detail).to.match(/touches/);
+    expect(out.ok, out.reason || "").to.equal(true);
   });
 
   it("leaves an instruction touching nothing of the maker's alone", () => {
@@ -464,5 +500,71 @@ describe("how this behaves when it cannot understand the message", () => {
   // failing quietly would mean signing without checking.
   it("throws if it is not given the library it needs, rather than passing", () => {
     expect(() => checkFill(v0([makerPays(), userPays()]), AGREED, {})).to.throw(/needs @solana\/web3\.js/);
+  });
+});
+
+// A wallet asked to sign without sending appends an assertion of its own, unasked. Nothing here
+// names Lighthouse, or any other program: a guard passes because it was not handed the maker's
+// signing key, which is also why the guard a wallet ships next year passes without a release.
+describe("a guard instruction a wallet appends", () => {
+  const LIGHTHOUSE = "L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95";
+  const guard = (programId, keys, data = [1, 2, 3]) => new w3.TransactionInstruction({
+    programId: new w3.PublicKey(programId), keys, data: Buffer.from(data),
+  });
+  const reads = (pubkey) => ({ pubkey, isSigner: false, isWritable: false });
+
+  it("passes when it only reads the user's accounts", () => {
+    const out = check(v0([makerPays(), userPays(), guard(LIGHTHOUSE, [reads(USER_IDRX)])]));
+    expect(out.ok, out.reason || "").to.equal(true);
+  });
+
+  it("passes when it reads a maker account, which is the wallet checking the maker's side", () => {
+    const out = check(v0([makerPays(), userPays(), guard(LIGHTHOUSE, [reads(MAKER_IDRX), reads(MAKER_USDC)])]));
+    expect(out.ok, out.reason || "").to.equal(true);
+  });
+
+  // The property that matters, and the one a program list could never have: this guard is from a
+  // program that does not exist yet, and it is treated exactly like the one that does.
+  it("passes for a guard program this file has never heard of", () => {
+    const out = check(v0([makerPays(), userPays(), guard(key("some-future-guard"), [reads(MAKER_IDRX)])]));
+    expect(out.ok, out.reason || "").to.equal(true);
+  });
+
+  // A write flag is not what the rule turns on, and must not be: a v0 message carries one write
+  // flag per ACCOUNT, and the fill's own transfers write-lock the maker's token accounts, so a
+  // guard naming one cannot be told apart from a guard writing it. It does not need to be: the
+  // write lock buys the program nothing it can use.
+  it("passes even when the maker account it names is write-locked", () => {
+    const out = check(v0([
+      makerPays(), userPays(),
+      guard(LIGHTHOUSE, [{ pubkey: MAKER_IDRX, isSigner: false, isWritable: true }]),
+    ]));
+    expect(out.ok, out.reason || "").to.equal(true);
+  });
+
+  // And the line a guard does not get to cross, whatever program it claims to be.
+  it("is refused when it is handed the maker's signing key", () => {
+    const out = check(v0([
+      makerPays(), userPays(),
+      guard(LIGHTHOUSE, [{ pubkey: MAKER, isSigner: true, isWritable: false }]),
+    ]));
+    expect(out.reason).to.equal(REASONS.MAKER_AUTHORITY_ELSEWHERE);
+  });
+
+  // The exemption is for the guard, not for the fill it rides on: every other check still runs.
+  it("does not let a second payout past the transfer count", () => {
+    const out = check(v0([makerPays(), makerPays(), userPays(), guard(LIGHTHOUSE, [reads(USER_IDRX)])]));
+    expect(out.reason).to.equal(REASONS.MANY_OUTGOING_TRANSFERS);
+  });
+
+  it("passes when it reads an account from a table the desk did not read", () => {
+    const unread = new w3.AddressLookupTableAccount({
+      key: key("guard-table"),
+      state: { deactivationSlot: BigInt("18446744073709551615"), lastExtendedSlot: 0, lastExtendedSlotStartIndex: 0,
+               addresses: [key("some-oracle-account")] },
+    });
+    const tx = v0([makerPays(), userPays(), guard(LIGHTHOUSE, [reads(key("some-oracle-account"))])], { lookups: [unread] });
+    const out = check(tx, AGREED, { lookupTables: {} });
+    expect(out.ok, out.reason || "").to.equal(true);
   });
 });
