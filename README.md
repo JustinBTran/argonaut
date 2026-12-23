@@ -1,0 +1,147 @@
+# Argonaut
+
+The market maker bot for [Hoyena](https://hoyena.vercel.app), which routes swaps between Asian
+stablecoins and the dollar. You supply the tokens and choose a spread. When your price beats the
+on-chain pools, Hoyena sends you the swap and you earn the spread.
+
+- **Your tokens stay in your wallet.** The bot's key can only spend up to a cap you approve, and you
+  can revoke it at any time.
+- **You approve every swap.** The bot checks each transaction itself, and declines anything that is
+  not exactly the trade it quoted.
+- **No server to expose.** It connects out, so it runs from a laptop, a Docker container or a small
+  cloud worker.
+
+It works on Solana today with USDC, USDT, XSGD, IDRX and MYRC. Needs Node 20.18 or later.
+
+## Try it
+
+```
+git clone https://github.com/JustinBTran/argonaut
+cd argonaut
+npm install
+node cli.js init
+node cli.js run --dry-run
+```
+
+`init` makes a signing key and an `argonaut.json`. The dry run prints the prices you would quote, from
+live rates. It sends nothing and needs no account or funds:
+
+```json
+{"event":"would_quote","chain":"solana","pair":"XSGD/USDC","buy":{"price":"0.767565","size":"100"},"sell":{"price":"0.769872","size":"100"}}
+```
+
+## Go live
+
+**1. Set up your token accounts.** You need one account for each token, in a wallet you control, with
+some inventory in at least one of them. Put their addresses in `argonaut.json`. These are *token
+account* addresses, not your wallet address.
+
+**2. Approve a spending cap.** From the wallet that owns each token account, using Solana's
+[`spl-token`](https://solana.com/docs/references/spl-token-cli) tool:
+
+```
+spl-token approve <token account> <amount> <the bot address printed by init>
+```
+
+The amount is in whole tokens, and it is the most the bot can ever spend from that account. It runs
+down as swaps fill, so approve again to top it up: a new approval **replaces** the old cap rather
+than adding to it. `spl-token revoke <token account>` cuts the bot off.
+
+**3. Check your setup.**
+
+```
+node cli.js check
+```
+
+This tests your accounts, caps and price feeds, and says how to fix anything that is wrong.
+
+**4. Sign up.** Run `node cli.js signup` and send what it prints to
+[@HoyenaFx](https://x.com/HoyenaFx). It holds only public addresses. You get back an API key. Put it
+in a file named `.env` next to `argonaut.json`:
+
+```
+HOYENA_MAKER_API_KEY=...
+SOLANA_RPC_URL=...
+```
+
+`SOLANA_RPC_URL` is optional but worth setting. The public endpoint is rate limited, and the bot reads
+your balances through it.
+
+**5. Start it.** `node cli.js run`. Look for `maker_desk_connected`. Ctrl-C stops it, and Hoyena drops
+your prices as soon as it disconnects.
+
+## Settings
+
+Each entry in `pairs` is one pair to quote:
+
+| | Default | |
+|---|---|---|
+| `chain` | | `solana`, the only chain so far. |
+| `pair` | | Any two of the tokens above, like `XSGD/USDC`. Prices are in the second token. |
+| `sides` | `both` | `buy` only buys the first token, `sell` only sells it. |
+| `size` | | The most to trade in one swap, in the first token. |
+| `spreadBps` | 20 | The gap between your buy and sell price. 20 means 0.10% either side of the market rate. |
+| `baseAccount`, `quoteAccount` | | Your token accounts for the first and second token. |
+
+The rest apply to every pair:
+
+| | Default | |
+|---|---|---|
+| `feed` | `coinbase` | Where your price comes from. |
+| `maxJumpBps` | 50 | Stop quoting a pair when its rate moves more than this within five minutes. It starts again once the rate has held steady for five minutes. You can lower it but not raise it. |
+| `secondFeed` | none | A second source to compare the first with. |
+| `maxFeedGapBps` | 100 | With a `secondFeed`, stop quoting while the two are further apart than this. |
+| `keyFile` | `argonaut-key.json` | The bot's signing key. |
+| `venueUrl`, `rpcUrl` | Hoyena, public Solana | |
+
+| Feed | |
+|---|---|
+| `coinbase` | Live, no key. It carries no timestamp, so the bot cannot tell if Coinbase's own rate is old. |
+| `pyth` | Live and timestamped, so the bot stops when the currency market closes for the weekend. Needs `PYTH_API_KEY`, which is [paid after a trial](https://docs.pyth.network/price-feeds/core/upgrade/preparing). |
+| `http` | Your own, at `url`. Return `{"rates":{"USDC/IDRX":"18414.34"},"timestamp":1797969475000,"degraded":false}`. The last two are optional. |
+
+## Keep it running
+
+With Docker, put `argonaut.json`, the key file and `.env` in one folder that the container's user (uid
+1000) can read:
+
+```
+docker build -t hoyena-argonaut .
+docker run -d --restart unless-stopped -v "$PWD/my-argonaut:/data:ro" hoyena-argonaut
+```
+
+The bot reconnects by itself when the connection drops. Run only one copy per key: two would
+overwrite each other's prices. It logs one JSON object per line. The ones to watch:
+
+| Event | Meaning |
+|---|---|
+| `maker_desk_paused` | It stopped quoting a pair, and why. `maker_desk_resumed` follows when it starts again. |
+| `maker_desk_refused` | Hoyena turned the connection away, and why. |
+| `maker_desk_declined` | It turned a swap down. Five of these stand you down for five minutes, then longer. |
+| `maker_desk_outcome` | What became of a swap it signed. |
+
+## What can go wrong
+
+You are trading your own money, and this software comes with no warranty.
+
+- **A stablecoin can lose its peg.** The feeds report currency rates, not token prices. If XSGD fell
+  below one Singapore dollar, the bot would keep buying it at full price until your cap ran out. Keep
+  caps to an amount you can afford to lose, and stop the bot if you see news about an issuer.
+- **The rate can be wrong.** The jump check catches a sudden change, not a source that goes wrong and
+  stays wrong. Unless you set a `secondFeed`, you are trusting one source.
+- **The market can move faster than you.** Someone may take your price just before it updates. The
+  spread is what pays you for that, so widen it in volatile times.
+- **Your inventory drifts.** If everyone buys the same token you run out of it, and refilling is up to
+  you.
+- **A leaked key** can spend whatever is left of your caps. Revoke them, then make a new key.
+
+## Write your own
+
+You do not need this bot to be a maker. [PROTOCOL.md](PROTOCOL.md) describes the connection, in any
+language. If you use JavaScript, take [`src/validate.js`](src/validate.js): it is the check that a transaction does what was
+agreed and nothing else, and it has no dependencies. [DESIGN.md](DESIGN.md) explains why each check
+is there.
+
+## License
+
+[Apache-2.0](LICENSE).

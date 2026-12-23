@@ -1,0 +1,526 @@
+// The maker bot as somebody would run it: a config file in, a live desk out, talking to a
+// stand-in for Hoyena over a real socket. The price feed and the Solana RPC are local servers too.
+const { expect } = require("chai");
+const fs = require("fs");
+const http = require("http");
+const os = require("os");
+const path = require("path");
+const { createDesk } = require("../src/desk");
+const { loadConfig } = require("../src/config");
+const { createFeed, watchJumps, decimalString, JUMP_WINDOW_MS } = require("../src/feeds");
+const { createBalances, readTokenAccounts, HOLD_MS } = require("../src/chain");
+const { createConnection } = require("../src/connection");
+const { createKeyFile, loadSigningKey } = require("../src/keys");
+const { check } = require("../src/check");
+const { signup } = require("../cli");
+const { run } = require("../src/run");
+const TOKENS = require("../src/tokens").TOKENS.solana;
+const { TOKEN_PROGRAM } = require("../src/validate");
+const { startVenue, signedBy } = require("./support/venue");
+const w3 = require("@solana/web3.js");
+const v1 = require("web3-v1");
+
+const USDC_ACCOUNT = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU";
+const IDRX_ACCOUNT = "3nMFwZXwY1s1M5s8vYAHqd4wGs4iSxXE4LRoUMMYqEgF";
+const OWNER = "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM";
+const PAIR = { chain: "solana", pair: "USDC/IDRX", baseAccount: USDC_ACCOUNT, quoteAccount: IDRX_ACCOUNT, size: "100" };
+
+const until = async (what, test, ms = 8000) => {
+  const end = Date.now() + ms;
+  for (;;) {
+    const got = await test();
+    if (got) return got;
+    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 25));
+  }
+};
+
+const serve = (answer) => new Promise((resolve) => {
+  const server = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (d) => { body += d; });
+    req.on("end", () => {
+      const out = answer(body ? JSON.parse(body) : null);
+      res.writeHead(out ? 200 : 503, { "content-type": "application/json" });
+      res.end(JSON.stringify(out || {}));
+    });
+  });
+  server.listen(0, "127.0.0.1", () => resolve({ server, url: `http://127.0.0.1:${server.address().port}` }));
+});
+
+const tokenAccount = (mint, amount, { delegate = null, cap = amount, owner = OWNER, state = "initialized" } = {}) => ({
+  owner: TOKEN_PROGRAM,
+  data: { parsed: { info: {
+    mint, owner, state, tokenAmount: { amount: String(amount) },
+    ...(delegate ? { delegate, delegatedAmount: { amount: String(cap) } } : {}),
+  } } },
+});
+
+let dir;
+before(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), "maker-bot-")); });
+after(() => fs.rmSync(dir, { recursive: true, force: true }));
+let files = 0;
+const written = (config) => {
+  const file = path.join(dir, `maker-${files += 1}.json`);
+  fs.writeFileSync(file, JSON.stringify(config));
+  return file;
+};
+
+describe("the bot, connected", () => {
+  let venue, feed, rpc, bot, signer;
+  let rate = "18438";
+  let timestamp;
+  const apiKey = "test-api-key";
+
+  before(async () => {
+    const keyFile = path.join(dir, "live-key.json");
+    createKeyFile(keyFile);
+    signer = loadSigningKey(keyFile);
+    feed = await serve(() => ({ rates: { "USDC/IDRX": rate }, timestamp }));
+    const accounts = [
+      tokenAccount(TOKENS.USDC.mint, 900000000n, { delegate: signer.address, cap: 50000000n }),
+      tokenAccount(TOKENS.IDRX.mint, 900000000n, { delegate: signer.address }),
+    ];
+    rpc = await serve(({ id, method }) => ({
+      jsonrpc: "2.0", id,
+      result: { context: { slot: 1 }, value: method === "isBlockhashValid" ? true : accounts },
+    }));
+    venue = await startVenue({ address: signer.address, apiKey });
+    const config = loadConfig(written({
+      venueUrl: venue.url, rpcUrl: rpc.url,
+      feed: { type: "http", url: feed.url }, pairs: [{ ...PAIR, spreadBps: 20 }],
+    }), { env: { HOYENA_MAKER_API_KEY: apiKey } });
+    bot = await run(config, { signingKey: signer, log: () => {} });
+  });
+
+  after(() => {
+    if (bot) bot.stop();
+    if (venue) venue.stop();
+    for (const s of [feed, rpc]) if (s) { s.server.close(); s.server.closeAllConnections(); }
+  });
+
+  const offered = () => venue.offered("USDC/IDRX");
+
+  it("quotes as soon as it connects, at the feed's rate and its own spread", async () => {
+    const book = await until("a book", offered);
+    expect(book.bids[0].price).to.equal("1.8419562");
+    expect(book.asks[0].price).to.equal("1.8456438");
+  });
+
+  it("offers no more than its spending cap allows", () => {
+    // 100 USDC is configured; the bot may spend 50 of the 900 in the account.
+    expect(offered().asks[0].size).to.equal("50000000");
+  });
+
+  // One USDC sold for IDRX, as the transaction would really be laid out.
+  const swap = (payTo) => {
+    const user = v1.Keypair.generate().publicKey;
+    const [userUsdc, userIdrx, thief] = [1, 2, 3].map(() => v1.Keypair.generate().publicKey);
+    const move = (source, mint, destination, authority, amount, decimals) => {
+      const data = Buffer.alloc(10);
+      data[0] = 12;
+      data.writeBigUInt64LE(BigInt(amount), 1);
+      data[9] = decimals;
+      const at = (key, isWritable, isSigner = false) => ({ pubkey: new v1.PublicKey(key), isWritable, isSigner });
+      return new v1.TransactionInstruction({
+        programId: new v1.PublicKey(TOKEN_PROGRAM), data,
+        keys: [at(source, true), at(mint, false), at(destination, true), at(authority, false, true)],
+      });
+    };
+    const transaction = new v1.VersionedTransaction(v1.MessageV0.compile({
+      payerKey: user, recentBlockhash: v1.Keypair.generate().publicKey.toBase58(),
+      instructions: [
+        move(USDC_ACCOUNT, TOKENS.USDC.mint, payTo === "thief" ? thief : userUsdc, signer.address, "1000000", 6),
+        move(userIdrx, TOKENS.IDRX.mint, IDRX_ACCOUNT, user, "1845644", 2),
+      ],
+    }));
+    return {
+      transaction,
+      request: {
+        fillId: `f-${payTo}`, pair: "USDC/IDRX", side: "asks", price: "1.8456438", size: "1000000",
+        counterAmount: "1845644", seq: offered().seq, takerBaseAccount: userUsdc.toBase58(),
+        takerQuoteAccount: userIdrx.toBase58(), transaction: Buffer.from(transaction.serialize()).toString("base64"),
+      },
+    };
+  };
+
+  it("signs a swap at its price", async () => {
+    const { transaction, request } = swap("user");
+    const answer = await venue.ask(request);
+    expect(answer.type, answer.reason).to.equal("signature");
+    expect(signedBy(signer.address, transaction.message.serialize(), Buffer.from(answer.signature, "base64"))).to.equal(true);
+  });
+
+  it("declines one that pays its money to somebody else", async () => {
+    const answer = await venue.ask(swap("thief").request);
+    expect(answer).to.include({ type: "decline", reason: "outgoing_transfer_goes_somewhere_else" });
+  });
+
+  it("comes back after its feed recovers, without reconnecting", async function () {
+    this.timeout(20000);
+    timestamp = Date.now() - 60000;
+    await until("the pause", () => venue.isPaused("USDC/IDRX"));
+    timestamp = undefined;
+    rate = "18500";
+    expect((await until("the resumed book", offered)).asks[0].price).to.equal("1.85185");
+  });
+});
+
+describe("the desk and what the venue has been told", () => {
+  const desk = (over = {}) => {
+    const sent = [];
+    let up = true;
+    let session = null;
+    let handler = null;
+    let rateNow = "1.6";
+    const stream = {
+      send: (m) => sent.push(m), connected: () => up,
+      onMessage: (fn) => { handler = fn; }, onSession: (fn) => { session = fn; },
+    };
+    const d = createDesk({
+      pairs: [{ pair: "USDC/IDRX", base: "USDC", quote: "IDRX", baseMint: "b", quoteMint: "q",
+        baseAccount: "ba", quoteAccount: "qa", size: "1000" }],
+      signingKey: { address: "a", sign: async () => "s" }, web3: w3, stream,
+      feed: { rate: () => rateNow, ageMs: () => 0 }, setTimer: () => 1, clearTimer: () => {}, ...over,
+    });
+    return {
+      d, sent, types: () => sent.map((m) => m.type), deliver: (m) => handler(m),
+      rate: (r) => { rateNow = r; },
+      line: (state) => { up = state; if (state && session) session(); },
+    };
+  };
+
+  it("resumes after the new price, once", () => {
+    const t = desk();
+    t.d.push(); t.rate(null); t.d.push(); t.d.push(); t.rate("1.7"); t.d.push(); t.d.push();
+    expect(t.types()).to.deep.equal(["book", "resume", "pause", "book", "resume", "book"]);
+  });
+
+  it("offers nothing while disconnected, and says everything again on the next session", () => {
+    const t = desk();
+    t.d.start();
+    t.line(false);
+    t.sent.length = 0;
+    t.d.push();
+    expect(t.sent).to.deep.equal([]);
+    expect(t.d.bookOf("USDC/IDRX")).to.equal(null);
+    t.line(true);
+    expect(t.types()).to.deep.equal(["book", "resume"]);
+  });
+
+  it("repeats a pause that happened while disconnected", () => {
+    const t = desk();
+    t.d.start();
+    t.line(false);
+    t.rate(null);
+    t.d.push();
+    t.sent.length = 0;
+    t.line(true);
+    expect(t.types()).to.deep.equal(["pause"]);
+  });
+
+  it("does not quote from a session that arrives after it was stopped", () => {
+    const t = desk();
+    t.d.start(); t.d.stop();
+    t.sent.length = 0;
+    t.line(true);
+    expect(t.sent).to.deep.equal([]);
+  });
+
+  it("numbers books from where it is told, so a restart is never behind the last run", () => {
+    const t = desk({ firstSeq: 5000 });
+    t.d.push();
+    expect(t.sent[0].seq).to.equal(5001);
+  });
+});
+
+describe("what the bot believes it can spend", () => {
+  const make = () => {
+    let clock = 1000;
+    let amount = 100n;
+    const b = createBalances({
+      rpc: "", accounts: ["x"], signer: "me", now: () => clock,
+      read: async () => { if (amount === null) throw new Error("down"); return [{ spendable: amount }]; },
+    });
+    return { b, at: (t) => { clock = t; }, chain: (n) => { amount = n; } };
+  };
+
+  it("does not know until it has read, and keeps the last reading when a read fails", async () => {
+    const t = make();
+    expect(t.b.of("x")).to.equal(null);
+    await t.b.refresh();
+    t.chain(null);
+    await t.b.refresh();
+    expect(t.b.of("x")).to.equal(100n);
+  });
+
+  it("holds a signed fill until the chain's own reading includes it", async () => {
+    const t = make();
+    await t.b.refresh();
+    t.b.hold("f1", "x", "60");
+    expect(t.b.of("x")).to.equal(40n);
+    t.at(2000);
+    t.b.settle("f1", "confirmed");
+    expect(t.b.of("x"), "confirmed, not yet read back").to.equal(40n);
+    t.at(2001);
+    t.chain(40n);
+    await t.b.refresh();
+    expect(t.b.of("x")).to.equal(40n);
+  });
+
+  it("gives a fill that failed straight back, and one it never hears about eventually", async () => {
+    const t = make();
+    await t.b.refresh();
+    t.b.hold("f1", "x", "60");
+    t.b.settle("f1", "reverted");
+    expect(t.b.of("x")).to.equal(100n);
+    t.b.hold("f2", "x", "60");
+    t.at(1000 + HOLD_MS + 1);
+    await t.b.refresh();
+    expect(t.b.of("x")).to.equal(100n);
+  });
+
+  it("counts the smaller of cap and balance, and nothing for a stranger's or frozen account", async () => {
+    const accounts = [
+      tokenAccount("m", 500n, { delegate: "me", cap: 200n }),
+      tokenAccount("m", 100n, { delegate: "me", cap: 200n }),
+      tokenAccount("m", 500n, { delegate: "someone" }),
+      tokenAccount("m", 500n, { owner: "me" }),
+      tokenAccount("m", 500n, { delegate: "me", state: "frozen" }),
+    ];
+    const fetchFn = async () => ({ ok: true, json: async () => ({ result: { value: [...accounts, null] } }) });
+    const got = await readTokenAccounts("http://rpc", ["1", "2", "3", "4", "5", "6"], "me", { fetchFn });
+    expect(got.map((a) => a && a.spendable)).to.deep.equal([200n, 100n, 0n, 500n, 0n, null]);
+  });
+});
+
+describe("price feeds", () => {
+  const pairs = [
+    { pair: "USDC/IDRX", baseCurrency: "USD", quoteCurrency: "IDR" },
+    { pair: "XSGD/IDRX", baseCurrency: "SGD", quoteCurrency: "IDR" },
+  ];
+  const answering = (body, seen = []) => async (url, opts) => { seen.push({ url, opts }); return { ok: true, json: async () => body }; };
+
+  it("reads Coinbase, and crosses two currencies through the dollar", async () => {
+    const f = createFeed({ type: "coinbase", pairs, fetchFn: answering({ data: { rates: { IDR: "18000", SGD: "1.25" } } }) });
+    await f.refresh();
+    expect(Number(f.rate("USDC/IDRX"))).to.equal(18000);
+    expect(Number(f.rate("XSGD/IDRX"))).to.equal(14400);
+  });
+
+  it("dates a Pyth rate by when Pyth published it, and sends the key", async () => {
+    const seen = [];
+    const body = { parsed: [
+      { id: "6693afcd49878bbd622e46bd805e7177932cf6ab0b1c91b135d71151b9207433", price: { price: "1800000", expo: -2, publish_time: 100 } },
+      { id: "396a969a9c1480fa15ed50bc59149e2c0075a72fe8f458ed941ddec48bdb4918", price: { price: "125", expo: -2, publish_time: 100 } },
+    ] };
+    let clock = 110000;
+    const f = createFeed({ type: "pyth", apiKey: "k", pairs, now: () => clock, fetchFn: answering(body, seen) });
+    await f.refresh();
+    expect(f.ageMs("USDC/IDRX")).to.equal(10000);
+    expect(Number(f.rate("XSGD/IDRX"))).to.equal(14400);
+    expect(seen[0].opts.headers.authorization).to.equal("Bearer k");
+    clock = 161000;
+    expect(f.rate("USDC/IDRX"), "a minute old, as over a weekend").to.equal(null);
+  });
+
+  it("stops trusting a source that says it is degraded, or keeps repeating an old rate", async () => {
+    let clock = 50000;
+    let body = { rates: { "USDC/IDRX": "18000" }, timestamp: 20000 };
+    const f = createFeed({ type: "http", url: "http://x", now: () => clock, fetchFn: async () => ({ ok: true, json: async () => body }) });
+    await f.refresh();
+    expect(f.ageMs("USDC/IDRX")).to.equal(30000);
+    body = { rates: { "USDC/IDRX": "99999" }, degraded: true };
+    clock = 60000;
+    await f.refresh();
+    expect(f.rate("USDC/IDRX")).to.equal("18000");
+    expect(f.ageMs("USDC/IDRX")).to.equal(40000);
+  });
+
+  it("writes small and large rates as plain decimals", () => {
+    expect(decimalString(0.0000543)).to.equal("0.000054300000");
+    expect(Number(decimalString(18414.3399))).to.equal(18414.3399);
+    expect(() => decimalString(0)).to.throw(/usable/);
+    expect(() => decimalString(NaN)).to.throw(/usable/);
+  });
+});
+
+describe("the maker.json file", () => {
+  const load = (over, opts) => loadConfig(written({ pairs: [PAIR], ...over }), { env: {}, ...opts });
+
+  it("turns token names and whole amounts into mints and base units", () => {
+    const c = load();
+    expect(c.pairs[0]).to.include({ baseMint: TOKENS.USDC.mint, quoteDecimals: 2, size: "100000000" });
+    expect(c.pairs[0]).to.include({ chain: "solana", sides: "both", spreadBps: 20 });
+    expect([c.feed.type, c.secondFeed, c.maxJumpBps]).to.deep.equal(["coinbase", null, 50]);
+  });
+
+  for (const [name, over, message] of [
+    ["a misspelled setting", { spreadBsp: 5 }, /unknown setting "spreadBsp"/],
+    ["a token it does not know", { pairs: [{ ...PAIR, pair: "USDC/CADD" }] }, /CADD is not a token/],
+    ["the placeholder accounts", { pairs: [{ ...PAIR, baseAccount: "YOUR_USDC_TOKEN_ACCOUNT" }] }, /not a Solana address/],
+    ["a size as a number", { pairs: [{ ...PAIR, size: 100 }] }, /in quotes/],
+    ["a size of nothing", { pairs: [{ ...PAIR, size: "0" }] }, /not an amount/],
+    ["more decimals than the token has", { pairs: [{ ...PAIR, size: "1.0000001" }] }, /not an amount/],
+    ["no pairs", { pairs: [] }, /at least one pair/],
+    ["a pair listed twice", { pairs: [PAIR, PAIR] }, /twice/],
+    ["a zero spread", { pairs: [{ ...PAIR, spreadBps: 0 }] }, /spreadBps/],
+    ["a pair with no chain", { pairs: [{ ...PAIR, chain: undefined }] }, /chain should be one of solana/],
+    ["a chain it cannot trade on", { pairs: [{ ...PAIR, chain: "base" }] }, /chain should be one of solana/],
+    ["a side it does not know", { pairs: [{ ...PAIR, sides: "ask" }] }, /both, buy, sell/],
+    ["a looser jump check", { maxJumpBps: 51 }, /at most 50/],
+    ["one source checked against itself", { secondFeed: { type: "coinbase" } }, /same source/],
+  ]) it(`refuses ${name}`, () => expect(() => load(over)).to.throw(message));
+
+  it("lets a dry run go ahead with the example file as it ships", () => {
+    const example = JSON.parse(fs.readFileSync(path.join(__dirname, "../argonaut.example.json"), "utf8"));
+    expect(load(example, { accountsRequired: false }).pairs[0].pair).to.equal("XSGD/USDC");
+  });
+});
+
+describe("the connection", () => {
+  it("gives up on a venue that has gone quiet, and dials again", async () => {
+    const { WebSocketServer } = require("ws");
+    const wss = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+    await new Promise((r) => wss.on("listening", r));
+    let dials = 0;
+    wss.on("connection", () => { dials += 1; });
+    const c = createConnection({
+      url: `ws://127.0.0.1:${wss.address().port}`, apiKey: "k", signingKey: {}, silenceMs: 60, retryMinMs: 10,
+    });
+    try {
+      c.start();
+      await until("a second dial", () => dials >= 2);
+      expect(c.connected(), "an open socket is not an accepted session").to.equal(false);
+    } finally {
+      c.stop();
+      for (const s of wss.clients) s.terminate();
+      wss.close();
+    }
+  });
+});
+
+describe("checking a setup", () => {
+  const config = (over) => loadConfig(written({ secondFeed: { type: "http", url: "http://x" }, pairs: [{ ...PAIR, ...over }] }), { env: {} });
+  const feeds = (a, b) => ({ feed: { refresh() {}, rate: () => a }, second: { refresh() {}, rate: () => b } });
+  const account = (over) => ({
+    program: TOKEN_PROGRAM, mint: TOKENS.USDC.mint, owner: OWNER, delegate: "bot", state: "initialized",
+    balance: 5000000n, cap: 3000000n, spendable: 3000000n, ...over,
+  });
+  const idrx = (over) => account({ mint: TOKENS.IDRX.mint, ...over });
+  const failures = async (accounts, f = feeds("1.8", "1.8"), over = {}) =>
+    (await check(config(over), { signer: "bot", feeds: f, readAccounts: async () => accounts })).filter((r) => !r.ok).map((r) => r.what);
+
+  it("passes one that is ready, and says what the bot can spend", async () => {
+    const all = await check(config(), { signer: "bot", feeds: feeds("1.8", "1.8"), readAccounts: async () => [account(), idrx()] });
+    expect(all.every((r) => r.ok)).to.equal(true);
+    expect(all[0].what).to.include("18000");
+    expect(all[2].what).to.include("can spend 3 (balance 5, cap 3)");
+  });
+
+  for (const [name, bad, message] of [
+    ["an account that does not exist", null, /does not exist/],
+    ["an account for another token", account({ mint: "other" }), /different token/],
+    ["a key nobody approved", account({ delegate: null }), /has not approved/],
+    ["a bot that owns the money outright", account({ owner: "bot" }), /own key/],
+    ["a frozen account", account({ state: "frozen" }), /frozen/],
+  ]) it(`catches ${name}`, async () => expect((await failures([bad, idrx()]))[0]).to.match(message));
+
+  it("catches having nothing to trade, a missing rate, and feeds that disagree", async () => {
+    expect(await failures([account({ spendable: 0n }), idrx({ spendable: 0n })])).to.have.length(1);
+    expect(await failures([account(), idrx({ spendable: 0n })], undefined, { sides: "buy" }), "buying needs IDRX").to.have.length(1);
+    expect(await failures([account(), idrx({ spendable: 0n })], undefined, { sides: "sell" })).to.have.length(0);
+    expect((await failures([account(), idrx()], feeds(null, "1.8")))[0]).to.match(/no rate/);
+    expect((await failures([account(), idrx()], feeds("1.8", "1.9")))[0]).to.match(/bps apart/);
+  });
+});
+
+describe("a rate that jumps", () => {
+  const watch = () => {
+    let clock = 0;
+    let rate = "1.0";
+    const f = watchJumps({ refresh: async () => {}, rate: () => rate, ageMs: () => 0 }, [{ pair: "P" }], { now: () => clock });
+    return { f, read: async (at, r) => { clock = at; rate = r; await f.refresh(); return f.jumped("P"); }, at: (t) => { clock = t; } };
+  };
+  const MIN = 60000;
+
+  it("is caught, and trusted again only once it has held for the whole window", async () => {
+    const t = watch();
+    expect(await t.read(0, "1.0")).to.equal(false);
+    expect(await t.read(3000, "1.005"), "exactly at the limit").to.equal(false);
+    expect(await t.read(6000, "1.0051")).to.equal(true);
+    expect(await t.read(6000 + JUMP_WINDOW_MS - 1, "1.0052")).to.equal(true);
+    expect(await t.read(6000 + JUMP_WINDOW_MS, "1.0052")).to.equal(false);
+  });
+
+  it("is caught downwards, and when it is a slide of small steps", async () => {
+    const t = watch();
+    await t.read(0, "1.0");
+    expect(await t.read(MIN, "0.997")).to.equal(false);
+    expect(await t.read(2 * MIN, "0.994")).to.equal(true);
+  });
+
+  it("is caught across a gap in the feed", async () => {
+    const t = watch();
+    await t.read(0, "1.0");
+    await t.read(MIN, null);
+    expect(await t.read(60 * MIN, "1.02")).to.equal(true);
+  });
+
+  it("is not confused with a slow drift", async () => {
+    const t = watch();
+    for (let i = 0; i <= 60; i += 1) expect(await t.read(i * MIN, String(1 + i * 0.0008))).to.equal(false);
+  });
+});
+
+describe("what a maker can set for each pair", () => {
+  const make = (over = {}, feed = {}) => {
+    const sent = [];
+    const d = createDesk({
+      pairs: [{ pair: "USDC/IDRX", base: "USDC", quote: "IDRX", baseMint: "b", quoteMint: "q",
+        baseAccount: "ba", quoteAccount: "qa", size: "1000", ...over }],
+      signingKey: { address: "a", sign: async () => "s" }, web3: w3, setTimer: () => 1, clearTimer: () => {},
+      stream: { send: (m) => sent.push(m), connected: () => true, onMessage: () => {} },
+      feed: { rate: () => "2", ageMs: () => 0, ...feed },
+    });
+    return { d, sent };
+  };
+
+  it("quotes both sides, or only the one asked for", () => {
+    const shown = (sides) => { const { d } = make({ sides }); d.push(); const b = d.bookOf("USDC/IDRX"); return [b.bids.length, b.asks.length]; };
+    expect(shown("both")).to.deep.equal([1, 1]);
+    expect(shown("buy")).to.deep.equal([1, 0]);
+    expect(shown("sell")).to.deep.equal([0, 1]);
+  });
+
+  it("uses the pair's own spread", () => {
+    const { d } = make({ spreadBps: 100 });
+    d.push();
+    expect([d.bookOf("USDC/IDRX").bids[0].price, d.bookOf("USDC/IDRX").asks[0].price]).to.deep.equal(["1.99", "2.01"]);
+  });
+
+  it("names the chain on what it sends, and declines a request for another", async () => {
+    const { d, sent } = make();
+    d.push();
+    expect(sent.map((m) => m.chain)).to.deep.equal(["solana", "solana"]);
+    const answer = await d.onSignRequest({ fillId: "f", pair: "USDC/IDRX", chain: "base", side: "asks" });
+    expect(answer.reason).to.equal("wrong_chain");
+  });
+
+  it("withdraws its price when the rate jumps", () => {
+    let jumped = false;
+    const { d, sent } = make({}, { jumped: () => jumped });
+    d.push();
+    jumped = true;
+    d.push();
+    expect(sent.at(-1).type).to.equal("pause");
+    expect(d.pausedFor("USDC/IDRX")).to.equal("rate_jumped");
+  });
+});
+
+describe("signing up", () => {
+  it("refuses two accounts for one token, which the venue has no room for", () => {
+    const other = { ...PAIR, pair: "USDC/XSGD", baseAccount: OWNER, quoteAccount: "GHtXQBsoZHVnNFa9YevAzFr17DJjgHXk3ycTKD5xD3Zi" };
+    expect(() => signup(loadConfig(written({ pairs: [PAIR, other] }), { env: {} }), "bot")).to.throw(/one USDC account/);
+  });
+});

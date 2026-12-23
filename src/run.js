@@ -1,0 +1,93 @@
+// The desk, wired to the real world and running.
+"use strict";
+
+const w3 = require("@solana/web3.js");
+const { createDesk } = require("./desk");
+const { createFeed, watchJumps } = require("./feeds");
+const { venuePrices, shiftDecimal } = require("./prices");
+const { createConnection } = require("./connection");
+const { createTableReader, createBlockhashes, createBalances } = require("./chain");
+
+// Slow enough for free feeds and RPCs, and well inside the 20 seconds a rate may age.
+const FEED_MS = 3000;
+const BALANCE_MS = 5000;
+
+const jsonLog = (event, fields = {}) => {
+  process.stdout.write(`${JSON.stringify({ at: new Date().toISOString(), event, ...fields })}\n`);
+};
+
+function feedsFor(config, log) {
+  const make = (feed, options) => venuePrices(
+    createFeed({ ...feed, pairs: config.pairs, apiKey: config.pythApiKey, log }), config.pairs, options,
+  );
+  const feed = watchJumps(make(config.feed, { log }), config.pairs, { maxJumpBps: config.maxJumpBps });
+  return { feed, second: config.secondFeed ? make(config.secondFeed) : null };
+}
+
+/** A venue that is not there: says what would have been quoted, in the prices a person reads. */
+function dryStream(pairs, log) {
+  const byName = new Map(pairs.map((p) => [p.pair, p]));
+  return {
+    connected: () => true,
+    onMessage: () => {},
+    send: (msg) => {
+      if (msg.type !== "book") return;
+      const p = byName.get(msg.pair);
+      const level = (l) => (l
+        ? { price: shiftDecimal(l.price, p.baseDecimals - p.quoteDecimals), size: shiftDecimal(l.size, -p.baseDecimals) }
+        : null);
+      log("would_quote", { chain: msg.chain, pair: msg.pair, buy: level(msg.bids[0]), sell: level(msg.asks[0]) });
+    },
+  };
+}
+
+// A dry run is never asked to sign, and could not if it were.
+const NO_KEY = { address: "dry-run", sign: async () => { throw new Error("a dry run signs nothing"); } };
+
+/** Start the desk. Resolves, once its first readings are in, to `{ desk, stop }`. */
+async function run(config, { signingKey, dryRun = false, log = jsonLog } = {}) {
+  if (!dryRun && !config.apiKey) throw new Error("HOYENA_MAKER_API_KEY is required; Hoyena issues it when you are signed up");
+  const { feed, second } = feedsFor(config, log);
+  const stream = dryRun
+    ? dryStream(config.pairs, log)
+    : createConnection({ url: config.venueUrl, apiKey: config.apiKey, signingKey, log });
+  // A dry run is for looking at prices, so it does not need funded accounts and shows full sizes.
+  const balances = dryRun ? null : createBalances({
+    rpc: config.rpcUrl, signer: signingKey.address, log,
+    accounts: config.pairs.flatMap((p) => [p.baseAccount, p.quoteAccount]),
+  });
+
+  const readFeeds = () => Promise.all([feed.refresh(), second && second.refresh()]);
+  // Before the first quote, so the desk does not open by announcing a pause it does not mean, nor
+  // by offering a size it has not checked it can pay.
+  await Promise.all([readFeeds(), balances && balances.refresh()]);
+
+  const desk = createDesk({
+    pairs: config.pairs, signingKey: dryRun ? NO_KEY : signingKey, feed, second, stream, web3: w3, log, balances,
+    divergenceBps: config.maxFeedGapBps, firstSeq: Date.now(),
+    lookupTables: createTableReader(config.rpcUrl),
+    blockhashes: createBlockhashes(config.rpcUrl),
+  });
+  const timers = [setInterval(readFeeds, FEED_MS)];
+  if (balances) timers.push(setInterval(balances.refresh, BALANCE_MS));
+
+  log("maker_desk_starting", {
+    dryRun, signer: dryRun ? null : signingKey.address, pairs: config.pairs.map((p) => p.pair),
+  });
+  desk.start();
+  if (stream.start) stream.start();
+
+  return {
+    desk,
+    stop() {
+      timers.forEach(clearInterval);
+      // The desk first, so nothing is signed while the socket is closing. The venue drops this
+      // desk's prices as soon as it closes.
+      desk.stop();
+      if (stream.stop) stream.stop();
+      log("maker_desk_stopped", desk.status());
+    },
+  };
+}
+
+module.exports = { run, feedsFor, jsonLog };

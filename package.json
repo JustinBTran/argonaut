@@ -1,0 +1,21 @@
+{
+  "name": "hoyena-argonaut",
+  "version": "0.1.0",
+  "description": "Argonaut, the market maker bot for Hoyena: quote stablecoin swaps from your own wallet",
+  "private": true,
+  "license": "Apache-2.0",
+  "repository": { "type": "git", "url": "git+https://github.com/JustinBTran/argonaut.git" },
+  "main": "src/index.js",
+  "bin": { "argonaut": "cli.js" },
+  "scripts": { "test": "mocha" },
+  "engines": { "node": ">=20.18" },
+  "dependencies": {
+    "@solana/web3.js": "^3.2.1",
+    "ws": "^8.21.0"
+  },
+  "devDependencies": {
+    "chai": "^4.5.0",
+    "mocha": "^11.0.0",
+    "web3-v1": "npm:@solana/web3.js@^1.98.4"
+  }
+}
