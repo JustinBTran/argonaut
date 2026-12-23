@@ -88,7 +88,7 @@ describe("the bot, connected", () => {
     venue = await startVenue({ address: signer.address, apiKey });
     const config = loadConfig(written({
       venueUrl: venue.url, rpcUrl: rpc.url,
-      feed: { type: "http", url: feed.url }, pairs: [{ ...PAIR, spreadBps: 20 }],
+      feed: { type: "http", url: feed.url, everySec: 1 }, pairs: [{ ...PAIR, spreadBps: 20 }],
     }), { env: { HOYENA_MAKER_API_KEY: apiKey } });
     bot = await run(config, { signingKey: signer, log: () => {} });
   });
@@ -325,16 +325,68 @@ describe("price feeds", () => {
   });
 
   it("stops trusting a source that says it is degraded, or keeps repeating an old rate", async () => {
-    let clock = 50000;
-    let body = { rates: { "USDC/IDRX": "18000" }, timestamp: 20000 };
+    const start = 1797969000000;
+    let clock = start + 50000;
+    let body = { rates: { "USDC/IDRX": "18000" }, timestamp: start + 20000 };
     const f = createFeed({ type: "http", url: "http://x", now: () => clock, fetchFn: async () => ({ ok: true, json: async () => body }) });
     await f.refresh();
     expect(f.ageMs("USDC/IDRX")).to.equal(30000);
     body = { rates: { "USDC/IDRX": "99999" }, degraded: true };
-    clock = 60000;
+    clock = start + 60000;
     await f.refresh();
     expect(f.rate("USDC/IDRX")).to.equal("18000");
     expect(f.ageMs("USDC/IDRX")).to.equal(40000);
+  });
+
+  describe("from somebody else's API", () => {
+    const api = async (options, answer, on = pairs) => {
+      const seen = [];
+      const logged = [];
+      const f = createFeed({
+        type: "http", key: "s&cret", pairs: on, now: () => 1797969500000, log: (e, x) => logged.push(x.err), ...options,
+        fetchFn: async (url, opts) => { seen.push({ url, headers: opts.headers }); return { ok: true, json: async () => answer(url) }; },
+      });
+      await f.refresh();
+      return { f, seen, logged };
+    };
+
+    it("asks for each pair by its currencies, and puts the key where it is wanted", async () => {
+      const { f, seen } = await api(
+        { url: "https://x/{BASE}/{QUOTE}?k={KEY}", path: "data.0.rate", headers: { authorization: "Bearer {KEY}" } },
+        (url) => ({ data: [{ rate: url.includes("SGD") ? "14400.5" : 18000 }] }),
+      );
+      expect(Number(f.rate("USDC/IDRX"))).to.equal(18000);
+      expect(Number(f.rate("XSGD/IDRX"))).to.equal(14400.5);
+      expect(seen.map((s) => s.url)).to.deep.equal(["https://x/USD/IDR?k=s%26cret", "https://x/SGD/IDR?k=s%26cret"]);
+      expect(seen[0].headers.authorization).to.equal("Bearer s&cret");
+    });
+
+    it("crosses rates given per dollar, asking once when one answer holds them all", async () => {
+      const { f, seen } = await api({ url: "https://x/latest", path: "rates.{CURRENCY}" }, () => ({ rates: { IDR: 18000, SGD: 1.25 } }));
+      expect(Number(f.rate("USDC/IDRX"))).to.equal(18000);
+      expect(Number(f.rate("XSGD/IDRX"))).to.equal(14400);
+      expect(seen).to.have.length(1);
+    });
+
+    it("takes the source's own time in seconds, milliseconds or as a date", async () => {
+      for (const t of [1797969475, 1797969475000, "1797969475", new Date(1797969475000).toISOString()]) {
+        const { f } = await api({ url: "https://x", path: "rates.{CURRENCY}", timePath: "t" }, () => ({ t, rates: { IDR: 1, SGD: 1 } }));
+        expect(f.ageMs("USDC/IDRX"), String(t)).to.equal(25000);
+      }
+    });
+
+    it("says what is missing rather than quoting from nothing", async () => {
+      const { f, logged } = await api({ url: "https://x", path: "rates.{CURRENCY}" }, () => ({ rates: { IDR: 0 } }));
+      expect(f.rate("USDC/IDRX")).to.equal(null);
+      expect(logged[0]).to.match(/no rate at "rates\.(IDR|SGD)"/);
+    });
+
+    it("treats two dollar tokens as equal, without asking for USD in USD", async () => {
+      const dollars = [{ pair: "USDC/USDT", baseCurrency: "USD", quoteCurrency: "USD" }];
+      const { f, seen } = await api({ url: "https://x/{BASE}/{QUOTE}", path: "rate" }, () => ({}), dollars);
+      expect(f.rate("USDC/USDT")).to.equal("1");
+      expect(seen).to.have.length(0);
+    });
   });
 
   it("writes small and large rates as plain decimals", () => {
@@ -346,7 +398,7 @@ describe("price feeds", () => {
 });
 
 describe("the maker.json file", () => {
-  const load = (over, opts) => loadConfig(written({ pairs: [PAIR], ...over }), { env: {}, ...opts });
+  const load = (over, opts) => loadConfig(written({ feed: { type: "coinbase" }, pairs: [PAIR], ...over }), { env: {}, ...opts });
 
   it("turns token names and whole amounts into mints and base units", () => {
     const c = load();
@@ -362,6 +414,12 @@ describe("the maker.json file", () => {
     ["a size as a number", { pairs: [{ ...PAIR, size: 100 }] }, /in quotes/],
     ["a size of nothing", { pairs: [{ ...PAIR, size: "0" }] }, /not an amount/],
     ["more decimals than the token has", { pairs: [{ ...PAIR, size: "1.0000001" }] }, /not an amount/],
+    ["no rate source", { feed: undefined }, /needs a feed/],
+    ["a path that would give every pair one rate", { feed: { type: "http", url: "https://x", path: "rate" } }, /must use \{CURRENCY\}/],
+    ["placeholders with no path", { feed: { type: "http", url: "https://x/{BASE}/{QUOTE}" } }, /needs a path/],
+    ["a key it was not given", { feed: { type: "http", url: "https://x?k={KEY}" } }, /set RATE_API_KEY/],
+    ["a url for a source that has its own", { feed: { type: "pyth", url: "https://x" } }, /only for a source of type "http"/],
+    ["a rate that is too old before it is read again", { feed: { type: "coinbase", everySec: 60, maxAgeSec: 60 } }, /more than everySec/],
     ["no pairs", { pairs: [] }, /at least one pair/],
     ["a pair listed twice", { pairs: [PAIR, PAIR] }, /twice/],
     ["a zero spread", { pairs: [{ ...PAIR, spreadBps: 0 }] }, /spreadBps/],
@@ -372,8 +430,10 @@ describe("the maker.json file", () => {
     ["one source checked against itself", { secondFeed: { type: "coinbase" } }, /same source/],
   ]) it(`refuses ${name}`, () => expect(() => load(over)).to.throw(message));
 
-  it("lets a dry run go ahead with the example file as it ships", () => {
+  it("accepts the example file for a dry run, once it has a rate source", () => {
     const example = JSON.parse(fs.readFileSync(path.join(__dirname, "../argonaut.example.json"), "utf8"));
+    expect(() => load(example, { accountsRequired: false })).to.throw(/feed.url should be the web address/);
+    example.feed = { type: "coinbase" };
     expect(load(example, { accountsRequired: false }).pairs[0].pair).to.equal("XSGD/USDC");
   });
 });
@@ -401,7 +461,7 @@ describe("the connection", () => {
 });
 
 describe("checking a setup", () => {
-  const config = (over) => loadConfig(written({ secondFeed: { type: "http", url: "http://x" }, pairs: [{ ...PAIR, ...over }] }), { env: {} });
+  const config = (over) => loadConfig(written({ feed: { type: "coinbase" }, secondFeed: { type: "http", url: "http://x" }, pairs: [{ ...PAIR, ...over }] }), { env: {} });
   const feeds = (a, b) => ({ feed: { refresh() {}, rate: () => a }, second: { refresh() {}, rate: () => b } });
   const account = (over) => ({
     program: TOKEN_PROGRAM, mint: TOKENS.USDC.mint, owner: OWNER, delegate: "bot", state: "initialized",
@@ -521,6 +581,6 @@ describe("what a maker can set for each pair", () => {
 describe("signing up", () => {
   it("refuses two accounts for one token, which the venue has no room for", () => {
     const other = { ...PAIR, pair: "USDC/XSGD", baseAccount: OWNER, quoteAccount: "GHtXQBsoZHVnNFa9YevAzFr17DJjgHXk3ycTKD5xD3Zi" };
-    expect(() => signup(loadConfig(written({ pairs: [PAIR, other] }), { env: {} }), "bot")).to.throw(/one USDC account/);
+    expect(() => signup(loadConfig(written({ feed: { type: "coinbase" }, pairs: [PAIR, other] }), { env: {} }), "bot")).to.throw(/one USDC account/);
   });
 });

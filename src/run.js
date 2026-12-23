@@ -8,8 +8,6 @@ const { venuePrices, shiftDecimal } = require("./prices");
 const { createConnection } = require("./connection");
 const { createTableReader, createBlockhashes, createBalances } = require("./chain");
 
-// Slow enough for free feeds and RPCs, and well inside the 20 seconds a rate may age.
-const FEED_MS = 3000;
 const BALANCE_MS = 5000;
 
 const jsonLog = (event, fields = {}) => {
@@ -18,7 +16,9 @@ const jsonLog = (event, fields = {}) => {
 
 function feedsFor(config, log) {
   const make = (feed, options) => venuePrices(
-    createFeed({ ...feed, pairs: config.pairs, apiKey: config.pythApiKey, log }), config.pairs, options,
+    createFeed({
+      ...feed, pairs: config.pairs, apiKey: config.pythApiKey, key: config.rateApiKey, maxAgeMs: feed.maxAgeSec * 1000, log,
+    }), config.pairs, options,
   );
   const feed = watchJumps(make(config.feed, { log }), config.pairs, { maxJumpBps: config.maxJumpBps });
   return { feed, second: config.secondFeed ? make(config.secondFeed) : null };
@@ -64,11 +64,12 @@ async function run(config, { signingKey, dryRun = false, log = jsonLog } = {}) {
 
   const desk = createDesk({
     pairs: config.pairs, signingKey: dryRun ? NO_KEY : signingKey, feed, second, stream, web3: w3, log, balances,
-    divergenceBps: config.maxFeedGapBps, firstSeq: Date.now(),
+    staleFeedMs: config.feed.maxAgeSec * 1000, divergenceBps: config.maxFeedGapBps, firstSeq: Date.now(),
     lookupTables: createTableReader(config.rpcUrl),
     blockhashes: createBlockhashes(config.rpcUrl),
   });
-  const timers = [setInterval(readFeeds, FEED_MS)];
+  const timers = [setInterval(feed.refresh, config.feed.everySec * 1000)];
+  if (second) timers.push(setInterval(second.refresh, config.secondFeed.everySec * 1000));
   if (balances) timers.push(setInterval(balances.refresh, BALANCE_MS));
 
   log("maker_desk_starting", {

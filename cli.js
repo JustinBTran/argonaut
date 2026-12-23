@@ -20,6 +20,7 @@ const USAGE = `Argonaut: quote stablecoin swaps on Hoyena from your own wallet
 Secrets come from the environment, or from a .env file beside argonaut.json:
   HOYENA_MAKER_API_KEY   issued by Hoyena when you are signed up
   SOLANA_RPC_URL         recommended; the public endpoint is slow and rate limited
+  RATE_API_KEY           only if your rate source needs a key
   PYTH_API_KEY           only for the pyth feed`;
 
 function init(file) {
@@ -31,6 +32,7 @@ function init(file) {
 
 Your bot's address: ${address}
 
+Choose where your rate comes from:   "feed" in ${path.basename(file)}
 See the prices it would quote now:   node cli.js run --dry-run
 Then put your token accounts in ${path.basename(file)} and approve a spending cap for the address above.`);
 }

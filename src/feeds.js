@@ -76,22 +76,68 @@ function crossRates(pairs, perUsd) {
   return out;
 }
 
-/** Every `{ rates: { "USDC/IDRX": "18414.34" } }` source, including one you run yourself.
+/** What sits at "data.rates.SGD" in an answer. */
+const valueAt = (body, dotted) => dotted.split(".").reduce((o, k) => (o === null || o === undefined ? undefined : o[k]), body);
+
+const fill = (text, values) => text.replace(/\{([A-Z]+)\}/g, (whole, name) => (Object.hasOwn(values, name) ? values[name] : whole));
+
+/** A moment in milliseconds, from the ways sources write one: seconds, milliseconds, or a date. */
+function moment(value) {
+  const n = typeof value === "string" && !/^\d+(\.\d+)?$/.test(value) ? Date.parse(value) : Number(value);
+  if (!(n > 0)) throw new Error(`the time it gives is not one this bot can read: ${JSON.stringify(value)}`);
+  return n < 1e11 ? n * 1000 : n;
+}
+
+/**
+ * Any source that answers with JSON over HTTP.
  *
- *  `timestamp` (milliseconds) and `degraded` are optional. Send them if you can: without a
- *  timestamp a server repeating yesterday's rate looks exactly like one that is up to date. */
-function httpFeed({ url, headers, log, now = Date.now, fetchFn, maxAgeMs }) {
-  return remember({
-    name: url, log, now, maxAgeMs,
-    read: async () => {
-      const body = await getJson(url, { headers, fetchFn });
-      if (body.degraded) throw new Error("the feed says it is degraded");
-      const at = body.timestamp === undefined ? now() : Number(body.timestamp);
-      if (!Number.isFinite(at)) throw new Error("timestamp is not a number of milliseconds");
-      return Object.fromEntries(Object.entries(body.rates || {})
-        .map(([pair, rate]) => [pair, { rate: String(rate), at: Math.min(at, now()) }]));
-    },
-  });
+ * With no `path` it must answer in the form this bot defines, `{ rates: { "USDC/IDRX": "18414.34" } }`,
+ * where `timestamp` and `degraded` are optional. With a `path` it can be somebody else's API, and the
+ * url and path say what to put where:
+ *
+ *   {CURRENCY}         the source gives each currency per dollar. Read once for each currency.
+ *   {BASE}, {QUOTE}    the source gives a rate for two currencies. Read once for each pair.
+ *   {KEY}              the operator's own API key, so that it is not written in the settings file.
+ */
+function httpFeed({ url, path, timePath, headers = {}, key, pairs = [], log, now = Date.now, fetchFn, maxAgeMs }) {
+  const withKey = Object.fromEntries(Object.entries(headers).map(([k, v]) => [k, fill(v, { KEY: key })]));
+  const perDollar = `${url} ${path}`.includes("{CURRENCY}");
+
+  const own = async () => {
+    const body = await getJson(fill(url, { KEY: encodeURIComponent(key) }), { headers: withKey, fetchFn });
+    if (body.degraded) throw new Error("the feed says it is degraded");
+    const when = body.timestamp === undefined ? now() : moment(body.timestamp);
+    return Object.fromEntries(Object.entries(body.rates || {})
+      .map(([pair, rate]) => [pair, { rate: String(rate), at: Math.min(when, now()) }]));
+  };
+
+  const theirs = async () => {
+    // One request however many rates come out of it: many sources answer with all of them at once.
+    const asked = new Map();
+    const read = async (values) => {
+      const full = fill(url, { ...values, KEY: encodeURIComponent(key) });
+      if (!asked.has(full)) asked.set(full, getJson(full, { headers: withKey, fetchFn }));
+      const body = await asked.get(full);
+      const where = fill(path, values);
+      const value = Number(valueAt(body, where));
+      if (!(value > 0)) throw new Error(`no rate at "${where}" in its answer`);
+      const when = timePath ? moment(valueAt(body, fill(timePath, values))) : now();
+      return { value, at: Math.min(when, now()) };
+    };
+    if (perDollar) {
+      const currencies = [...new Set(pairs.flatMap((p) => [p.baseCurrency, p.quoteCurrency]))].filter((c) => c !== "USD");
+      const got = new Map([["USD", { value: 1, at: now() }]]);
+      await Promise.all(currencies.map(async (c) => got.set(c, await read({ CURRENCY: c }))));
+      return crossRates(pairs, (c) => got.get(c));
+    }
+    return Object.fromEntries(await Promise.all(pairs.map(async (p) => {
+      if (p.baseCurrency === p.quoteCurrency) return [p.pair, { rate: "1", at: now() }];
+      const got = await read({ BASE: p.baseCurrency, QUOTE: p.quoteCurrency });
+      return [p.pair, { rate: decimalString(got.value), at: got.at }];
+    })));
+  };
+
+  return remember({ name: url, log, now, maxAgeMs, read: path ? theirs : own });
 }
 
 const FEEDS = {
@@ -101,8 +147,8 @@ const FEEDS = {
   },
 
   // No key needed. It sends no timestamp, so its age is only how long ago it last answered.
-  coinbase: ({ pairs, log, now = Date.now, fetchFn }) => remember({
-    name: "coinbase", log, now,
+  coinbase: ({ pairs, log, now = Date.now, fetchFn, maxAgeMs }) => remember({
+    name: "coinbase", log, now, maxAgeMs,
     read: async () => {
       const body = await getJson("https://api.coinbase.com/v2/exchange-rates?currency=USD", { fetchFn });
       const rates = (body.data && body.data.rates) || {};
