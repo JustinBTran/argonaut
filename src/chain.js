@@ -2,6 +2,7 @@
 "use strict";
 
 const w3 = require("@solana/web3.js");
+const { TOKEN_PROGRAM, ASSOCIATED_TOKEN_PROGRAM } = require("./validate");
 
 /** Reads what a transaction's lookup tables really contain. The desk must never take these from
  *  the counterparty, so this is how it gets them. */
@@ -83,6 +84,22 @@ async function rpcCall(rpc, method, params, { fetchFn = globalThis.fetch, timeou
   return body.result;
 }
 
+/** Where a wallet keeps a token: the one address every wallet app uses for it. */
+async function tokenAccountOf(owner, mint) {
+  const seeds = [owner, TOKEN_PROGRAM, mint].map((a) => new w3.PublicKey(a).toBytes());
+  const [address] = await w3.PublicKey.findProgramAddress(seeds, new w3.PublicKey(ASSOCIATED_TOKEN_PROGRAM));
+  return address.toBase58();
+}
+
+/** The settings with each pair's token accounts filled in, from the wallet that holds the tokens. */
+async function withAccounts(config, signer) {
+  const owner = config.wallet || signer;
+  const pairs = await Promise.all(config.pairs.map(async (p) => ({
+    ...p, baseAccount: await tokenAccountOf(owner, p.baseMint), quoteAccount: await tokenAccountOf(owner, p.quoteMint),
+  })));
+  return { ...config, wallet: owner, pairs };
+}
+
 /**
  * Token accounts as the chain has them now, in the order asked for. Null for one that is not there.
  *
@@ -160,4 +177,4 @@ function createBalances({ rpc, accounts, signer, read = readTokenAccounts, log =
   };
 }
 
-module.exports = { createTableReader, createBlockhashes, createBalances, readTokenAccounts, rpcCall, HOLD_MS };
+module.exports = { createTableReader, createBlockhashes, createBalances, readTokenAccounts, withAccounts, rpcCall, HOLD_MS };

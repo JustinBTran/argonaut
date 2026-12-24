@@ -1,16 +1,7 @@
 {
-  "keyFile": "argonaut-key.json",
   "feed": { "type": "http", "url": "YOUR_RATE_URL" },
   "maxJumpBps": 50,
   "pairs": [
-    {
-      "chain": "solana",
-      "pair": "XSGD/USDC",
-      "sides": "both",
-      "size": "100",
-      "spreadBps": 30,
-      "baseAccount": "YOUR_XSGD_TOKEN_ACCOUNT",
-      "quoteAccount": "YOUR_USDC_TOKEN_ACCOUNT"
-    }
+    { "chain": "solana", "pair": "XSGD/USDC", "sides": "both", "size": "100", "spreadBps": 30 }
   ]
 }

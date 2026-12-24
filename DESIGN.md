@@ -70,9 +70,16 @@ It also refuses to sign against a price older than the expiry it published.
 
 ## Money
 
-- **The bot's key does not own your funds.** It is approved for a capped amount, so a leaked key costs
-  the rest of the cap and not the account.
-- **Sizes follow your balance and cap.** Selling pays out the first token of a pair and buying pays out
+- **The bot signs with a trading wallet's own key** unless you give it a capped one. That is how most
+  bots of this kind work, and it means nothing to approve. The cost is that a leaked key can empty the
+  wallet, so the wallet should hold only what you trade.
+- **So nothing but the swap may be signed with it.** Check 5 above refuses any other instruction that
+  is given the key, which covers your SOL and tokens the swap does not mention. The connection
+  challenge is only signed if it is 64 characters or fewer, because the smallest Solana transaction is
+  longer: otherwise a "challenge" could be a transfer in disguise.
+- **Token accounts are worked out, not configured.** Every wallet app keeps a token at the same
+  address, so asking for it would only add a way to get it wrong.
+- **Sizes follow your balance, and your cap if you use one.** Selling pays out the first token of a pair and buying pays out
   the second, so each side is limited by a different account.
 - **A signed swap is held against your balance** until Hoyena reports it, so two swaps cannot spend the
   same tokens.

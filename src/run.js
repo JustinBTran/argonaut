@@ -62,8 +62,10 @@ async function run(config, { signingKey, dryRun = false, log = jsonLog } = {}) {
   // by offering a size it has not checked it can pay.
   await Promise.all([readFeeds(), balances && balances.refresh()]);
 
+  // Nor does it have a wallet to have worked out token accounts from.
+  const pairs = dryRun ? config.pairs.map((p) => ({ ...p, baseAccount: "none", quoteAccount: "none" })) : config.pairs;
   const desk = createDesk({
-    pairs: config.pairs, signingKey: dryRun ? NO_KEY : signingKey, feed, second, stream, web3: w3, log, balances,
+    pairs, signingKey: dryRun ? NO_KEY : signingKey, feed, second, stream, web3: w3, log, balances,
     staleFeedMs: config.feed.maxAgeSec * 1000, divergenceBps: config.maxFeedGapBps, firstSeq: Date.now(),
     lookupTables: createTableReader(config.rpcUrl),
     blockhashes: createBlockhashes(config.rpcUrl),

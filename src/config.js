@@ -15,9 +15,9 @@ const DEFAULT_VENUE = "wss://hoyena-quote-api.onrender.com/v1/maker/stream";
 const DEFAULT_RPC = "https://api.mainnet-beta.solana.com";
 const ADDRESS = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 
-const FIELDS = ["venueUrl", "rpcUrl", "keyFile", "feed", "secondFeed", "maxFeedGapBps", "maxJumpBps", "pairs"];
+const FIELDS = ["venueUrl", "rpcUrl", "keyFile", "wallet", "feed", "secondFeed", "maxFeedGapBps", "maxJumpBps", "pairs"];
 const SIDES = ["both", "buy", "sell"];
-const PAIR_FIELDS = ["chain", "pair", "sides", "spreadBps", "baseAccount", "quoteAccount", "size"];
+const PAIR_FIELDS = ["chain", "pair", "sides", "spreadBps", "size"];
 const HTTP_FIELDS = ["url", "path", "timePath", "headers"];
 const FEED_FIELDS = ["type", ...HTTP_FIELDS, "everySec", "maxAgeSec"];
 
@@ -29,7 +29,7 @@ function onlyKnown(object, known, where) {
 }
 
 /** One pair as the operator writes it, filled in with what the desk needs to know about its tokens. */
-function expandPair(p, where, accountsRequired) {
+function expandPair(p, where) {
   onlyKnown(p, PAIR_FIELDS, where);
   if (!Object.hasOwn(TOKENS, String(p.chain))) {
     throw new Error(`${where}.chain should be one of ${Object.keys(TOKENS).join(", ")}, the only chains this bot can trade on`);
@@ -44,10 +44,6 @@ function expandPair(p, where, accountsRequired) {
       throw new Error(`${where}: ${symbol} is not a token this bot knows; on ${p.chain} it knows ${Object.keys(tokens).join(", ")}`);
     }
   }
-  for (const field of ["baseAccount", "quoteAccount"]) {
-    if (accountsRequired && !ADDRESS.test(String(p[field] || ""))) throw new Error(`${where}.${field} is not a Solana address`);
-  }
-  if (accountsRequired && p.baseAccount === p.quoteAccount) throw new Error(`${where} names one account for both tokens`);
   if (typeof p.size !== "string" || !/^\d+(\.\d+)?$/.test(p.size)) {
     throw new Error(`${where}.size should be an amount of ${base} in quotes, like "250"`);
   }
@@ -61,7 +57,6 @@ function expandPair(p, where, accountsRequired) {
     baseMint: b.mint, quoteMint: q.mint,
     baseDecimals: b.decimals, quoteDecimals: q.decimals,
     baseCurrency: b.currency, quoteCurrency: q.currency,
-    baseAccount: p.baseAccount, quoteAccount: p.quoteAccount,
   };
 }
 
@@ -112,12 +107,11 @@ function readFeed(feed, where, env) {
   return { ...feed, everySec, maxAgeSec };
 }
 
-/** `accountsRequired` is off for a dry run, so somebody can see prices before opening accounts. */
-function loadConfig(file, { env = process.env, accountsRequired = true } = {}) {
+function loadConfig(file, { env = process.env } = {}) {
   const raw = JSON.parse(fs.readFileSync(file, "utf8"));
   onlyKnown(raw, FIELDS, file);
   if (!Array.isArray(raw.pairs) || !raw.pairs.length) throw new Error(`${file} needs at least one pair`);
-  const pairs = raw.pairs.map((p, i) => expandPair(p, `pairs[${i}]`, accountsRequired));
+  const pairs = raw.pairs.map((p, i) => expandPair(p, `pairs[${i}]`));
   const names = pairs.map((p) => p.pair);
   const twice = names.find((n, i) => names.indexOf(n) !== i);
   if (twice) throw new Error(`${file} lists ${twice} twice`);
@@ -128,6 +122,7 @@ function loadConfig(file, { env = process.env, accountsRequired = true } = {}) {
   if (secondFeed && secondFeed.type === feed.type && secondFeed.url === feed.url && secondFeed.path === feed.path) {
     throw new Error("feed and secondFeed are the same source, so comparing them checks nothing");
   }
+  if (raw.wallet !== undefined && !ADDRESS.test(String(raw.wallet))) throw new Error("wallet should be the address of the wallet that holds your tokens");
   const maxJumpBps = bps(raw.maxJumpBps, MAX_JUMP_BPS, "maxJumpBps");
   // Can be tightened, not loosened: this is what stands between a bad rate and the operator's money.
   if (maxJumpBps > MAX_JUMP_BPS) throw new Error(`maxJumpBps can be at most ${MAX_JUMP_BPS}`);
@@ -138,7 +133,9 @@ function loadConfig(file, { env = process.env, accountsRequired = true } = {}) {
     apiKey: env.HOYENA_MAKER_API_KEY || null,
     pythApiKey: env.PYTH_API_KEY || null,
     rateApiKey: env.RATE_API_KEY || "",
-    keyFile: path.resolve(path.dirname(file), raw.keyFile || "argonaut-key.json"),
+    keyFile: path.resolve(path.dirname(file), raw.keyFile || "argonaut-key.txt"),
+    // Only set when the key is an approved one, and the tokens are in a different wallet.
+    wallet: raw.wallet || null,
     feed, secondFeed, pairs, maxJumpBps,
     maxFeedGapBps: bps(raw.maxFeedGapBps, DIVERGENCE_BPS, "maxFeedGapBps"),
   };
