@@ -76,9 +76,10 @@ signatures, so you cannot submit it yourself.
 1. `chain` is the one you quoted on, and `counterAmount` is `size x price`, rounded in your favour.
 2. Exactly one transfer leaves your account: the right token, the exact amount, to the taker.
 3. Exactly one transfer pays you: the right token, at least the agreed amount.
-4. No other instruction touches your accounts, and you are not the fee payer.
-5. It uses no durable nonce, and no account you cannot name. Read lookup tables from the chain
-   yourself, never from Hoyena.
+4. No other instruction lists your signing key, and you are not the fee payer. An instruction that only
+   names your token accounts cannot move them, and some wallets add one to check the trade.
+5. It uses no durable nonce, and no token instruction has an account you cannot name. Read
+   lookup tables from the chain yourself, never from Hoyena.
 6. You still want the trade at your current price.
 
 `src/validate.js` does 2 to 5 (`checkFill`) and `src/last-look.js` does 6 (`lastLook`).

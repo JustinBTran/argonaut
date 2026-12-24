@@ -29,12 +29,15 @@ itself, in this order:
 2. **None of your accounts comes from a lookup table.**
 3. **No durable nonce.** One would keep your signature usable for days, at an old price.
 4. **The blockhash is recent**, when the caller says which ones are. The bot asks the chain instead.
-5. **Every account can be named.** Some transactions list accounts in a table stored on chain. The bot
-   reads those tables itself, because a table supplied with the request could say anything. An account
-   it cannot name is a decline.
+5. **Every account that matters can be named.** Some transactions list accounts in a table stored on
+   chain. The bot reads those tables itself, because a table supplied with the request could say
+   anything. A token instruction with an account it cannot name is a decline.
 6. **Exactly one transfer leaves**, with the right token, amount and destination.
 7. **Exactly one transfer arrives**, for at least the agreed amount.
-8. **Nothing else touches your accounts.** This catches whatever nobody thought to list.
+8. **Nothing else can act as you.** Your tokens can only move in an instruction that is handed the bot's
+   key, so any other instruction holding it is a decline, whatever program it is for. Instructions that
+   only name your token accounts are allowed: some wallets add one that reads your balance, to check
+   the trade came out as shown.
 
 Changes to who controls your account are refused by name, because they would outlive the swap.
 Token-2022 is refused too: a transfer fee or hook means the amount that arrives may not be the amount
