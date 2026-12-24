@@ -143,13 +143,16 @@ function createBalances({ rpc, accounts, signer, read = readTokenAccounts, log =
   const list = [...new Set(accounts)];
   const spendable = new Map();
   const holds = new Map();
+  let readAt = null;
 
   return {
+    ageMs: () => (readAt === null ? null : now() - readAt),
     async refresh() {
       const startedAt = now();
       try {
         const got = await read(rpc, list, signer);
         got.forEach((a, i) => spendable.set(list[i], a ? a.spendable : 0n));
+        readAt = startedAt;
         for (const [id, h] of holds) {
           const landed = h.settledAt !== null && h.settledAt < startedAt;
           if (landed || startedAt - h.at > HOLD_MS) holds.delete(id);

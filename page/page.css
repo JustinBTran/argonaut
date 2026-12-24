@@ -1,0 +1,71 @@
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#ffffff, #041216);
+  --ink: light-dark(#08191e, #e8f4f6);
+  --soft: light-dark(#44626c, #9dbac0);
+  --line: light-dark(#c3d3d7, #1d3b45);
+  --buy: light-dark(#0a5f6b, #4fd6e3);
+  --sell: light-dark(#9d2f16, #ff8a63);
+  --good: light-dark(#0b6448, #55d6a0);
+}
+* { box-sizing: border-box; min-width: 0; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 system-ui, sans-serif; font-variant-numeric: tabular-nums; }
+header, main { padding: 24px max(5vw, 16px); }
+header > *, main > * { max-width: 1120px; margin-inline: auto; }
+h1 { font-size: clamp(32px, 6vw, 52px); line-height: 1.05; margin-block: 36px 8px; letter-spacing: -.02em; }
+h2 { font-size: 20px; margin: 0 0 12px; }
+p { max-width: 68ch; margin-block: 0 12px; }
+code { font: 14px/1.5 ui-monospace, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+.note { color: var(--soft); font-size: 14px; }
+.note:empty { display: none; }
+
+/* The band says what state the bot is in from across the room. */
+header { background: #07333b; color: #fff; padding-bottom: 28px; }
+[data-state="quoting"] header { background: #0a5f6b; }
+[data-state="paused"] header, [data-state="connecting"] header { background: #f2c14e; color: #1f1500; }
+[data-state="refused"] header, [data-state="lost"] header { background: #9d2f16; }
+[data-state="stopped"] header { background: #26343a; }
+header p { margin-inline: auto; max-width: 1120px; min-height: 1.5em; margin-bottom: 0; }
+.top { display: flex; align-items: center; gap: 10px; font-weight: 650; min-height: 44px; }
+.top button { margin-left: auto; }
+
+button { font: inherit; font-weight: 600; min-height: 44px; padding: 0 18px; border: 2px solid currentColor; border-radius: 0; background: transparent; color: inherit; cursor: pointer; }
+button:hover { text-decoration: underline; }
+button:disabled { opacity: .6; cursor: default; }
+:focus-visible { outline: 3px solid currentColor; outline-offset: 3px; }
+
+.pair { padding-block: 12px 32px; border-bottom: 1px solid var(--line); margin-bottom: 20px; }
+.pair h2 { font-size: 24px; margin-bottom: 0; }
+.pair .note { margin-bottom: 20px; }
+.paused .note { color: var(--ink); font-size: 16px; margin-bottom: 0; }
+.prices { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px; }
+.prices > div { border-top: 6px solid var(--line); padding-top: 12px; }
+.prices > .market { text-align: center; }
+.prices > .sell { text-align: right; }
+.prices > .on.buy { border-color: var(--buy); }
+.prices > .on.sell { border-color: var(--sell); }
+.prices strong { display: block; font-size: clamp(20px, 4.6vw, 42px); line-height: 1.2; letter-spacing: -.02em; }
+.prices .on.buy strong { color: var(--buy); }
+.prices .on.sell strong { color: var(--sell); }
+.prices span { font-size: 14px; color: var(--soft); }
+
+.columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 32px 56px; }
+dl { margin: 0 0 16px; }
+dl > div { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding-block: 8px; border-bottom: 1px solid var(--line); }
+dd { margin: 0; font-size: 22px; font-weight: 650; }
+ol { list-style: none; margin: 0 0 16px; padding: 0; }
+li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 16px; padding-block: 10px; border-bottom: 1px solid var(--line); }
+li > :nth-child(even) { text-align: right; }
+li .note { margin: 0; }
+li a { color: inherit; }
+.filled { color: var(--good); font-weight: 650; }
+.failed, .declined { color: var(--sell); font-weight: 650; }
+
+dialog { max-width: 460px; width: calc(100% - 32px); border: 0; padding: 24px; background: var(--bg); color: var(--ink); }
+dialog::backdrop { background: rgb(4 18 22 / .7); }
+dialog div { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 12px; }
+#really { background: #9d2f16; border-color: #9d2f16; color: #fff; }
+#stop-failed { color: var(--sell); }
+#stop-failed:empty { display: none; }
+@media (max-width: 720px) { .columns { grid-template-columns: minmax(0, 1fr); } }

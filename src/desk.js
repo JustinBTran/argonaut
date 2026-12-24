@@ -433,7 +433,9 @@ function createDesk(opts) {
       return decline(msg, DESK_DECLINES.SIGNING_FAILED);
     }
     counts.signed += 1;
-    log("maker_desk_signed", { pair: msg.pair, fillId: msg.fillId, seq: msg.seq, bookSeq: look.detail.bookSeq });
+    log("maker_desk_signed", {
+      pair: msg.pair, fillId: msg.fillId, side, size, counterAmount: counter.toString(), seq: msg.seq, bookSeq: look.detail.bookSeq,
+    });
     stream.send({ type: "signature", fillId: msg.fillId, signature });
     return { ok: true, fillId: msg.fillId };
   }
@@ -448,7 +450,8 @@ function createDesk(opts) {
   function decline(msg, reason, detail = null) {
     counts.declined += 1;
     const fillId = msg && msg.fillId;
-    log("maker_desk_declined", { pair: msg && msg.pair, fillId, reason, detail });
+    const { pair, side, size, counterAmount } = msg || {};
+    log("maker_desk_declined", { pair, fillId, side, size, counterAmount, reason, detail });
     stream.send({ type: "decline", fillId, reason });
     return { ok: false, reason, detail };
   }

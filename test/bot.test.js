@@ -164,6 +164,25 @@ describe("the bot, connected", () => {
     expect(answer).to.include({ type: "decline", reason: "another_instruction_can_act_as_the_maker" });
   });
 
+  it("tells its page the same story", () => {
+    const now = bot.status();
+    expect(now.state).to.equal("quoting");
+    expect(now.pairs[0]).to.deep.include({
+      live: true, market: "18438", buy: { price: "18419.562", size: "100" },
+    });
+    expect(now.pairs[0].sell.price).to.equal("18456.438");
+    // The signed USDC is held back until the chain shows it gone.
+    expect(now.balances.tokens).to.deep.equal([{ symbol: "USDC", amount: "49" }, { symbol: "IDRX", amount: "9000000" }]);
+    expect(now.swaps.map((s) => [s.state, s.why])).to.deep.equal([
+      ["declined", "The transaction was not the swap agreed"],
+      ["declined", "The transaction was not the swap agreed"],
+      ["signed", null],
+    ]);
+    expect(now.swaps[2]).to.deep.include({
+      side: "sell", base: { symbol: "USDC", amount: "1" }, quote: { symbol: "IDRX", amount: "18456.44" },
+    });
+  });
+
   it("comes back after its feed recovers, without reconnecting", async function () {
     this.timeout(20000);
     timestamp = Date.now() - 60000;
@@ -171,6 +190,15 @@ describe("the bot, connected", () => {
     timestamp = undefined;
     rate = "18500";
     expect((await until("the resumed book", offered)).asks[0].price).to.equal("1.85185");
+  });
+
+  it("takes its prices down and stays down when it is stopped from its page", async () => {
+    bot.halt();
+    await until("the prices to go", () => !offered());
+    await new Promise((r) => setTimeout(r, 1500));
+    expect(offered()).to.equal(null);
+    expect(bot.status()).to.include({ state: "stopped" });
+    expect(bot.status().pairs[0]).to.include({ live: false, buy: null, sell: null });
   });
 });
 
