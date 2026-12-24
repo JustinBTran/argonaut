@@ -4,8 +4,7 @@ The market maker bot for [Hoyena](https://hoyena.vercel.app), which routes swaps
 stablecoins and the dollar. You supply the tokens and choose a spread. When your price beats the
 on-chain pools, Hoyena sends you the swap and you earn the spread.
 
-- **Your tokens stay in your wallet.** The bot's key can only spend up to a cap you approve, and you
-  can revoke it at any time.
+- **You keep your tokens.** They stay in a wallet you made and control, and Hoyena never sees its key.
 - **You approve every swap.** The bot checks each transaction itself, and declines anything that is
   not exactly the trade it quoted.
 - **No server to expose.** It connects out, so it runs from a laptop, a Docker container or a small
@@ -22,8 +21,8 @@ npm install
 node cli.js init
 ```
 
-`init` makes a signing key and an `argonaut.json`. Set `feed` in that file to
-[your rate source](#choose-your-rate), then see the prices you would quote:
+`init` makes `argonaut.json`, your settings, and an empty `argonaut-key.txt` for later. Set `feed` in
+the settings to [your rate source](#choose-your-rate), then see the prices you would quote:
 
 ```
 node cli.js run --dry-run
@@ -81,20 +80,19 @@ Look at the prices in the dry run before going further. If they are upside down,
 
 ## Go live
 
-**1. Set up your token accounts.** You need one account for each token, in a wallet you control, with
-some inventory in at least one of them. Put their addresses in `argonaut.json`. These are *token
-account* addresses, not your wallet address.
+**1. Make a wallet just for trading.** Use Phantom or any Solana wallet app, and give it its own
+recovery phrase, separate from your other wallets. Send it the tokens you want to trade, plus a little
+SOL so you can move them out again later. The bot itself needs no SOL.
 
-**2. Approve a spending cap.** From the wallet that owns each token account, using Solana's
-[`spl-token`](https://solana.com/docs/references/spl-token-cli) tool:
+It needs some of both tokens in your pair, even if you only want to sell one. Any amount will do for
+the other, because that is what opens an account to be paid into.
 
-```
-spl-token approve <token account> <amount> <the bot address printed by init>
-```
+**2. Give the bot its key.** Export the wallet's private key from the app and paste it into
+`argonaut-key.txt`.
 
-The amount is in whole tokens, and it is the most the bot can ever spend from that account. It runs
-down as swaps fill, so approve again to top it up: a new approval **replaces** the old cap rather
-than adding to it. `spl-token revoke <token account>` cuts the bot off.
+> **Never use your main wallet, and only put in what you are willing to trade with.** Whoever gets
+> `argonaut-key.txt` can take everything in that wallet. Do not send the file to anybody, Hoyena
+> included. If you would rather the bot could not touch everything, [use a capped key](#use-a-capped-key).
 
 **3. Check your setup.**
 
@@ -102,7 +100,8 @@ than adding to it. `spl-token revoke <token account>` cuts the bot off.
 node cli.js check
 ```
 
-This tests your accounts, caps and price feeds, and says how to fix anything that is wrong.
+This shows your trading wallet's address, tests it and your price feeds, and says how to fix anything
+that is wrong.
 
 **4. Sign up.** Run `node cli.js signup` and send what it prints to
 [@HoyenaFx](https://x.com/HoyenaFx). It holds only public addresses. You get back an API key. Put it
@@ -130,7 +129,6 @@ Each entry in `pairs` is one pair to quote:
 | `sides` | `both` | `buy` only buys the first token, `sell` only sells it. |
 | `size` | | The most to trade in one swap, in the first token. |
 | `spreadBps` | 20 | The gap between your buy and sell price. 20 means 0.10% either side of the market rate. |
-| `baseAccount`, `quoteAccount` | | Your token accounts for the first and second token. |
 
 The rest apply to every pair:
 
@@ -140,8 +138,31 @@ The rest apply to every pair:
 | `maxJumpBps` | 50 | Stop quoting a pair when its rate moves more than this within five minutes. It starts again once the rate has held steady for five minutes. You can lower it but not raise it. |
 | `secondFeed` | none | A second source to compare the first with, set up the same way. |
 | `maxFeedGapBps` | 100 | With a `secondFeed`, stop quoting while the two are further apart than this. |
-| `keyFile` | `argonaut-key.json` | The bot's signing key. |
+| `keyFile` | `argonaut-key.txt` | The private key the bot signs with: the text a wallet exports, or a Solana key file. |
+| `wallet` | the key's own | The wallet that holds your tokens. Only for a [capped key](#use-a-capped-key). |
 | `venueUrl`, `rpcUrl` | Hoyena, public Solana | |
+
+## Use a capped key
+
+Your tokens can stay in a wallet whose key never touches this computer. The bot then signs with a key
+of its own that holds nothing and can spend only what you approve. It takes more setup, and you
+approve again as the cap is used up.
+
+1. Leave `argonaut-key.txt` empty and run `node cli.js capped-key`. It writes a new key there and
+   prints the bot's address.
+2. Set `"wallet"` in `argonaut.json`, beside `feed`, to the address of the wallet that holds your tokens.
+3. From that wallet, approve the bot for each token, using Solana's
+   [`spl-token`](https://solana.com/docs/references/spl-token-cli) tool:
+
+   ```
+   spl-token approve <token account> <amount> <the bot's address>
+   ```
+
+   `spl-token accounts -v` lists your token accounts. The amount is in whole tokens.
+
+The amount is the most the bot can ever spend from that account, and it runs down as swaps fill. A new
+approval **replaces** the old cap rather than adding to it. `spl-token revoke <token account>` cuts the
+bot off. Do not send tokens to the bot's address.
 
 ## Keep it running
 
@@ -168,15 +189,17 @@ overwrite each other's prices. It logs one JSON object per line. The ones to wat
 You are trading your own money, and this software comes with no warranty.
 
 - **A stablecoin can lose its peg.** The feeds report currency rates, not token prices. If XSGD fell
-  below one Singapore dollar, the bot would keep buying it at full price until your cap ran out. Keep
-  caps to an amount you can afford to lose, and stop the bot if you see news about an issuer.
+  below one Singapore dollar, the bot would keep buying it at full price until your other token ran out.
+  Only trade what you can afford to lose, and stop the bot if you see news about an issuer.
 - **The rate can be wrong.** The jump check catches a sudden change, not a source that goes wrong and
   stays wrong. Unless you set a `secondFeed`, you are trusting one source.
 - **The market can move faster than you.** Someone may take your price just before it updates. The
   spread is what pays you for that, so widen it in volatile times.
 - **Your inventory drifts.** If everyone buys the same token you run out of it, and refilling is up to
   you.
-- **A leaked key** can spend whatever is left of your caps. Revoke them, then make a new key.
+- **A leaked key** can take everything in the trading wallet. If you think it has leaked, stop the bot
+  and move your tokens to a new wallet at once. With a capped key it can spend what is left of your
+  caps, so revoke them.
 
 ## Write your own
 

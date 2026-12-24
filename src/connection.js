@@ -47,13 +47,15 @@ function createConnection({
       return log("maker_desk_bad_message_from_venue", {});
     }
     switch (msg && msg.type) {
-      case "challenge":
+      case "challenge": {
         // Proves this process holds the signing key and not merely the API key.
-        return write(socket, {
-          type: "authenticate",
-          challenge: msg.challenge,
-          signature: signingKey.signChallenge(msg.challenge),
-        });
+        let signature;
+        try { signature = signingKey.signChallenge(msg.challenge); } catch (e) {
+          log("maker_desk_challenge_refused", { err: e.message });
+          return socket.terminate();
+        }
+        return write(socket, { type: "authenticate", challenge: msg.challenge, signature });
+      }
       case "sessionAccepted":
         accepted = true;
         retryMs = retryMinMs;

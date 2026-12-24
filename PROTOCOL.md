@@ -17,7 +17,8 @@ Send your API key in the `x-api-key` header. Hoyena replies with a challenge:
 ```
 
 Sign that text exactly as it arrived (its UTF-8 bytes, not what it decodes to) with your Ed25519
-signing key, and send the signature in **base58**:
+signing key, and send the signature in **base58**. If that key can move money, refuse to sign anything
+longer than 64 characters: a real challenge is 44, and a Solana transaction is always longer.
 
 ```json
 { "type": "authenticate", "challenge": "<text>", "signature": "<base58>" }

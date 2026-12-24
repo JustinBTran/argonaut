@@ -3,12 +3,13 @@
 const { expect } = require("chai");
 const fs = require("fs");
 const http = require("http");
+const { spawnSync } = require("child_process");
 const os = require("os");
 const path = require("path");
 const { createDesk } = require("../src/desk");
 const { loadConfig } = require("../src/config");
 const { createFeed, watchJumps, decimalString, JUMP_WINDOW_MS } = require("../src/feeds");
-const { createBalances, readTokenAccounts, HOLD_MS } = require("../src/chain");
+const { createBalances, readTokenAccounts, withAccounts, HOLD_MS } = require("../src/chain");
 const { createConnection } = require("../src/connection");
 const { createKeyFile, loadSigningKey } = require("../src/keys");
 const { check } = require("../src/check");
@@ -19,11 +20,11 @@ const { TOKEN_PROGRAM } = require("../src/validate");
 const { startVenue, signedBy } = require("./support/venue");
 const w3 = require("@solana/web3.js");
 const v1 = require("web3-v1");
+// The one Solana's library uses, to check this bot's own base58 against.
+const bs58 = require(require.resolve("bs58", { paths: [require.resolve("web3-v1")] }));
 
-const USDC_ACCOUNT = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU";
-const IDRX_ACCOUNT = "3nMFwZXwY1s1M5s8vYAHqd4wGs4iSxXE4LRoUMMYqEgF";
 const OWNER = "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM";
-const PAIR = { chain: "solana", pair: "USDC/IDRX", baseAccount: USDC_ACCOUNT, quoteAccount: IDRX_ACCOUNT, size: "100" };
+const PAIR = { chain: "solana", pair: "USDC/IDRX", size: "100" };
 
 const until = async (what, test, ms = 8000) => {
   const end = Date.now() + ms;
@@ -67,29 +68,30 @@ const written = (config) => {
 };
 
 describe("the bot, connected", () => {
-  let venue, feed, rpc, bot, signer;
+  let venue, feed, rpc, bot, signer, pair;
   let rate = "18438";
   let timestamp;
   const apiKey = "test-api-key";
 
   before(async () => {
-    const keyFile = path.join(dir, "live-key.json");
+    const keyFile = path.join(dir, "live-key.txt");
     createKeyFile(keyFile);
     signer = loadSigningKey(keyFile);
     feed = await serve(() => ({ rates: { "USDC/IDRX": rate }, timestamp }));
     const accounts = [
-      tokenAccount(TOKENS.USDC.mint, 900000000n, { delegate: signer.address, cap: 50000000n }),
-      tokenAccount(TOKENS.IDRX.mint, 900000000n, { delegate: signer.address }),
+      tokenAccount(TOKENS.USDC.mint, 50000000n, { owner: signer.address }),
+      tokenAccount(TOKENS.IDRX.mint, 900000000n, { owner: signer.address }),
     ];
     rpc = await serve(({ id, method }) => ({
       jsonrpc: "2.0", id,
       result: { context: { slot: 1 }, value: method === "isBlockhashValid" ? true : accounts },
     }));
     venue = await startVenue({ address: signer.address, apiKey });
-    const config = loadConfig(written({
+    const config = await withAccounts(loadConfig(written({
       venueUrl: venue.url, rpcUrl: rpc.url,
       feed: { type: "http", url: feed.url, everySec: 1 }, pairs: [{ ...PAIR, spreadBps: 20 }],
-    }), { env: { HOYENA_MAKER_API_KEY: apiKey } });
+    }), { env: { HOYENA_MAKER_API_KEY: apiKey } }), signer.address);
+    [pair] = config.pairs;
     bot = await run(config, { signingKey: signer, log: () => {} });
   });
 
@@ -107,13 +109,13 @@ describe("the bot, connected", () => {
     expect(book.asks[0].price).to.equal("1.8456438");
   });
 
-  it("offers no more than its spending cap allows", () => {
-    // 100 USDC is configured; the bot may spend 50 of the 900 in the account.
+  it("offers no more than its wallet holds", () => {
+    // 100 USDC is configured; the wallet has 50.
     expect(offered().asks[0].size).to.equal("50000000");
   });
 
   // One USDC sold for IDRX, as the transaction would really be laid out.
-  const swap = (payTo) => {
+  const swap = (payTo, { alsoSol = false } = {}) => {
     const user = v1.Keypair.generate().publicKey;
     const [userUsdc, userIdrx, thief] = [1, 2, 3].map(() => v1.Keypair.generate().publicKey);
     const move = (source, mint, destination, authority, amount, decimals) => {
@@ -130,14 +132,15 @@ describe("the bot, connected", () => {
     const transaction = new v1.VersionedTransaction(v1.MessageV0.compile({
       payerKey: user, recentBlockhash: v1.Keypair.generate().publicKey.toBase58(),
       instructions: [
-        move(USDC_ACCOUNT, TOKENS.USDC.mint, payTo === "thief" ? thief : userUsdc, signer.address, "1000000", 6),
-        move(userIdrx, TOKENS.IDRX.mint, IDRX_ACCOUNT, user, "1845644", 2),
+        move(pair.baseAccount, TOKENS.USDC.mint, payTo === "thief" ? thief : userUsdc, signer.address, "1000000", 6),
+        move(userIdrx, TOKENS.IDRX.mint, pair.quoteAccount, user, "1845644", 2),
+        ...(alsoSol ? [v1.SystemProgram.transfer({ fromPubkey: new v1.PublicKey(signer.address), toPubkey: thief, lamports: 1 })] : []),
       ],
     }));
     return {
       transaction,
       request: {
-        fillId: `f-${payTo}`, pair: "USDC/IDRX", side: "asks", price: "1.8456438", size: "1000000",
+        fillId: `f-${payTo}-${alsoSol}`, pair: "USDC/IDRX", side: "asks", price: "1.8456438", size: "1000000",
         counterAmount: "1845644", seq: offered().seq, takerBaseAccount: userUsdc.toBase58(),
         takerQuoteAccount: userIdrx.toBase58(), transaction: Buffer.from(transaction.serialize()).toString("base64"),
       },
@@ -154,6 +157,11 @@ describe("the bot, connected", () => {
   it("declines one that pays its money to somebody else", async () => {
     const answer = await venue.ask(swap("thief").request);
     expect(answer).to.include({ type: "decline", reason: "outgoing_transfer_goes_somewhere_else" });
+  });
+
+  it("declines one that also takes SOL from the trading wallet", async () => {
+    const answer = await venue.ask(swap("user", { alsoSol: true }).request);
+    expect(answer).to.include({ type: "decline", reason: "another_instruction_can_act_as_the_maker" });
   });
 
   it("comes back after its feed recovers, without reconnecting", async function () {
@@ -398,7 +406,7 @@ describe("price feeds", () => {
 });
 
 describe("the maker.json file", () => {
-  const load = (over, opts) => loadConfig(written({ feed: { type: "coinbase" }, pairs: [PAIR], ...over }), { env: {}, ...opts });
+  const load = (over) => loadConfig(written({ feed: { type: "coinbase" }, pairs: [PAIR], ...over }), { env: {} });
 
   it("turns token names and whole amounts into mints and base units", () => {
     const c = load();
@@ -410,7 +418,7 @@ describe("the maker.json file", () => {
   for (const [name, over, message] of [
     ["a misspelled setting", { spreadBsp: 5 }, /unknown setting "spreadBsp"/],
     ["a token it does not know", { pairs: [{ ...PAIR, pair: "USDC/CADD" }] }, /CADD is not a token/],
-    ["the placeholder accounts", { pairs: [{ ...PAIR, baseAccount: "YOUR_USDC_TOKEN_ACCOUNT" }] }, /not a Solana address/],
+    ["a wallet that is not an address", { wallet: "YOUR_WALLET" }, /address of the wallet/],
     ["a size as a number", { pairs: [{ ...PAIR, size: 100 }] }, /in quotes/],
     ["a size of nothing", { pairs: [{ ...PAIR, size: "0" }] }, /not an amount/],
     ["more decimals than the token has", { pairs: [{ ...PAIR, size: "1.0000001" }] }, /not an amount/],
@@ -432,9 +440,9 @@ describe("the maker.json file", () => {
 
   it("accepts the example file for a dry run, once it has a rate source", () => {
     const example = JSON.parse(fs.readFileSync(path.join(__dirname, "../argonaut.example.json"), "utf8"));
-    expect(() => load(example, { accountsRequired: false })).to.throw(/feed.url should be the web address/);
+    expect(() => load(example)).to.throw(/feed.url should be the web address/);
     example.feed = { type: "coinbase" };
-    expect(load(example, { accountsRequired: false }).pairs[0].pair).to.equal("XSGD/USDC");
+    expect(load(example).pairs[0].pair).to.equal("XSGD/USDC");
   });
 });
 
@@ -461,11 +469,12 @@ describe("the connection", () => {
 });
 
 describe("checking a setup", () => {
-  const config = (over) => loadConfig(written({ feed: { type: "coinbase" }, secondFeed: { type: "http", url: "http://x" }, pairs: [{ ...PAIR, ...over }] }), { env: {} });
+  const config = (over, wallet = "bot") => ({ ...withFakeAccounts(loadConfig(written({ feed: { type: "coinbase" }, secondFeed: { type: "http", url: "http://x" }, pairs: [{ ...PAIR, ...over }] }), { env: {} })), wallet });
+  const withFakeAccounts = (c) => ({ ...c, pairs: c.pairs.map((p) => ({ ...p, baseAccount: "ba", quoteAccount: "qa" })) });
   const feeds = (a, b) => ({ feed: { refresh() {}, rate: () => a }, second: { refresh() {}, rate: () => b } });
   const account = (over) => ({
-    program: TOKEN_PROGRAM, mint: TOKENS.USDC.mint, owner: OWNER, delegate: "bot", state: "initialized",
-    balance: 5000000n, cap: 3000000n, spendable: 3000000n, ...over,
+    program: TOKEN_PROGRAM, mint: TOKENS.USDC.mint, owner: "bot", delegate: null, state: "initialized",
+    balance: 5000000n, cap: 0n, spendable: 5000000n, ...over,
   });
   const idrx = (over) => account({ mint: TOKENS.IDRX.mint, ...over });
   const failures = async (accounts, f = feeds("1.8", "1.8"), over = {}) =>
@@ -475,14 +484,23 @@ describe("checking a setup", () => {
     const all = await check(config(), { signer: "bot", feeds: feeds("1.8", "1.8"), readAccounts: async () => [account(), idrx()] });
     expect(all.every((r) => r.ok)).to.equal(true);
     expect(all[0].what).to.include("18000");
-    expect(all[2].what).to.include("can spend 3 (balance 5, cap 3)");
+    expect(all[2].what).to.equal("USDC in bot: the bot can spend 5");
+  });
+
+  it("passes a capped key, once the wallet has approved it", async () => {
+    const capped = (over) => ({ owner: OWNER, delegate: "bot", cap: 3000000n, spendable: 3000000n, ...over });
+    const run = (over) => check(config({}, OWNER), {
+      signer: "bot", feeds: feeds("1.8", "1.8"), readAccounts: async () => [account(capped(over)), idrx(capped())],
+    });
+    expect((await run()).map((r) => r.ok)).to.not.include(false);
+    expect((await run())[2].what).to.include("can spend 3 (balance 5, cap 3)");
+    expect((await run({ delegate: null })).find((r) => !r.ok).what).to.match(/has not approved/);
   });
 
   for (const [name, bad, message] of [
-    ["an account that does not exist", null, /does not exist/],
+    ["a token the wallet has never held", null, /never held USDC/],
     ["an account for another token", account({ mint: "other" }), /different token/],
-    ["a key nobody approved", account({ delegate: null }), /has not approved/],
-    ["a bot that owns the money outright", account({ owner: "bot" }), /own key/],
+    ["an account signed over to somebody else", account({ owner: OWNER }), /another wallet/],
     ["a frozen account", account({ state: "frozen" }), /frozen/],
   ]) it(`catches ${name}`, async () => expect((await failures([bad, idrx()]))[0]).to.match(message));
 
@@ -578,9 +596,97 @@ describe("what a maker can set for each pair", () => {
   });
 });
 
-describe("signing up", () => {
-  it("refuses two accounts for one token, which the venue has no room for", () => {
-    const other = { ...PAIR, pair: "USDC/XSGD", baseAccount: OWNER, quoteAccount: "GHtXQBsoZHVnNFa9YevAzFr17DJjgHXk3ycTKD5xD3Zi" };
-    expect(() => signup(loadConfig(written({ feed: { type: "coinbase" }, pairs: [PAIR, other] }), { env: {} }), "bot")).to.throw(/one USDC account/);
+describe("the wallet a maker brings", () => {
+  // Made with Solana's own library, so the address and the export are not this bot's arithmetic.
+  const wallet = v1.Keypair.generate();
+  const exported = bs58.encode(wallet.secretKey);
+  const keyFile = (text) => { const f = path.join(dir, `key-${files += 1}.txt`); fs.writeFileSync(f, text); return f; };
+
+  it("is read from the text a wallet app exports, or from a Solana key file", () => {
+    for (const text of [exported, `${exported}\n`, JSON.stringify([...wallet.secretKey])]) {
+      expect(loadSigningKey(keyFile(text)).address).to.equal(wallet.publicKey.toBase58());
+    }
+  });
+
+  it("is refused when it is unusable, without repeating any of it", () => {
+    const damaged = [...wallet.secretKey]; damaged[40] ^= 1;
+    const words = "abandon ability able about above absent absorb abstract absurd abuse access accident";
+    for (const [text, message] of [
+      ["", /is empty/], [words, /recovery phrase/], [exported.slice(0, -4), /should hold a wallet's private key/],
+      [JSON.stringify(damaged), /damaged/], [JSON.stringify([...wallet.secretKey]).slice(0, -1), /should hold/],
+      [`"${exported}"`, /should hold/], [wallet.publicKey.toBase58(), /should hold/],
+    ]) {
+      let said = "";
+      try { loadSigningKey(keyFile(text)); } catch (e) { said = e.message; }
+      expect(said).to.match(message);
+      if (text) expect(said).to.not.include(text.slice(0, 12));
+    }
+  });
+
+  it("has its token accounts found where every wallet app keeps them", async () => {
+    const config = loadConfig(written({ feed: { type: "coinbase" }, pairs: [PAIR] }), { env: {} });
+    const expected = (owner, mint) => v1.PublicKey.findProgramAddressSync(
+      [new v1.PublicKey(owner).toBuffer(), new v1.PublicKey(TOKEN_PROGRAM).toBuffer(), new v1.PublicKey(mint).toBuffer()],
+      new v1.PublicKey("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"))[0].toBase58();
+    const me = wallet.publicKey.toBase58();
+    const own = await withAccounts(config, me);
+    expect([own.wallet, own.pairs[0].baseAccount, own.pairs[0].quoteAccount])
+      .to.deep.equal([me, expected(me, TOKENS.USDC.mint), expected(me, TOKENS.IDRX.mint)]);
+    // With a capped key, the tokens are in the wallet that approved it.
+    const capped = await withAccounts({ ...config, wallet: OWNER }, me);
+    expect(capped.pairs[0].baseAccount).to.equal(expected(OWNER, TOKENS.USDC.mint));
+    expect(signup(capped, me)).to.deep.include({ signingKey: me, accounts: { USDC: expected(OWNER, TOKENS.USDC.mint), IDRX: expected(OWNER, TOKENS.IDRX.mint) } });
+  });
+
+  it("never signs a transaction dressed as a challenge", () => {
+    const signer = loadSigningKey(keyFile(exported));
+    // The shortest message Solana accepts: a header, one key, a blockhash and no instructions.
+    const smallest = new v1.TransactionMessage({ payerKey: wallet.publicKey, recentBlockhash: OWNER, instructions: [] }).compileToLegacyMessage().serialize();
+    expect(smallest.length).to.be.above(64);
+    for (const bad of ["x".repeat(65), smallest.toString("latin1"), "\u0001\u0000", "", null, { length: 5 }]) {
+      expect(() => signer.signChallenge(bad)).to.throw(/not a challenge/);
+    }
+  });
+});
+
+describe("a dry run", () => {
+  it("shows prices with no key, wallet or API key", async () => {
+    const feed = await serve(() => ({ rates: { "USDC/IDRX": "18438" } }));
+    const config = loadConfig(written({ feed: { type: "http", url: feed.url }, pairs: [PAIR] }), { env: {} });
+    const shown = [];
+    const bot = await run(config, { signingKey: null, dryRun: true, log: (event, fields) => shown.push({ event, ...fields }) });
+    try {
+      expect(shown.find((s) => s.event === "would_quote")).to.deep.include({ pair: "USDC/IDRX", buy: { price: "18419.562", size: "100" } });
+    } finally { bot.stop(); feed.server.close(); feed.server.closeAllConnections(); }
+  });
+});
+
+describe("the command line", () => {
+  const cli = (home, ...args) => spawnSync(process.execPath, [path.join(__dirname, "../cli.js"), ...args], { cwd: home, encoding: "utf8" });
+  let home;
+  beforeEach(() => { home = fs.mkdtempSync(path.join(dir, "home-")); });
+  const key = () => path.join(home, "argonaut-key.txt");
+
+  it("starts with settings and an empty, private key file, and overwrites neither", () => {
+    fs.writeFileSync(key(), "mine");
+    expect(cli(home, "init").status).to.equal(0);
+    expect(fs.readFileSync(key(), "utf8")).to.equal("mine");
+    expect(cli(home, "init").stderr).to.match(/already exists/);
+    fs.rmSync(key()); fs.rmSync(path.join(home, "argonaut.json"));
+    cli(home, "init");
+    expect(fs.readFileSync(key(), "utf8")).to.equal("");
+    if (process.platform !== "win32") expect(fs.statSync(key()).mode & 0o77).to.equal(0);
+  });
+
+  it("makes a capped key only where there is no key yet", () => {
+    cli(home, "init");
+    fs.writeFileSync(path.join(home, "argonaut.json"), JSON.stringify({ feed: { type: "coinbase" }, pairs: [PAIR] }));
+    expect(cli(home, "signup").stderr).to.match(/is empty/);
+    const made = cli(home, "capped-key");
+    const address = /address: (\S+)/.exec(made.stdout)[1];
+    expect(loadSigningKey(key()).address).to.equal(address);
+    expect(JSON.parse(cli(home, "signup").stdout).signingKey).to.equal(address);
+    expect(cli(home, "capped-key").stderr).to.match(/refusing to overwrite/);
+    expect(loadSigningKey(key()).address).to.equal(address);
   });
 });

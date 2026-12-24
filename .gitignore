@@ -1,4 +1,5 @@
 node_modules/
 argonaut.json
 *-key.json
+*-key.txt
 .env
