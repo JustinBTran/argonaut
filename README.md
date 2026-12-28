@@ -22,23 +22,29 @@ node cli.js init
 ```
 
 `init` makes `argonaut.json`, your settings, and an empty `argonaut-key.txt` for later. Set `feed` in
-the settings to [your rate source](#choose-your-rate) — by hand, or in a page in your browser:
+the settings to [your rate source](#choose-your-rate) — by hand, or from a page in your browser:
 
 ```
-node cli.js setup
+node cli.js desk
 ```
 
-It prints a link, the same way `run` does. The page shows what is in your settings, offers only the
-pairs and sources this bot can actually use, and saves through the bot itself, so it cannot write
-settings the bot would then refuse. It also says which of the values in `.env` are set, tests your
-wallet and feeds, and prints what to send Hoyena. Press Ctrl-C when you are done.
+That one command is the whole thing: it prints a link, and the page it opens takes you from empty
+settings to live prices and back. It shows what is in your settings, offers only the pairs and
+sources this bot can use, and saves through the bot itself, so it cannot write settings the bot
+would then refuse. It says which of the values in `.env` are set, tests your wallet and feeds, and
+prints what to send Hoyena. When you are ready it starts the desk — a dry run, or live — and the
+same page then watches it and stops it. Ctrl-C stops the desk and the page together.
+
+Settings are read when the desk starts, so the page will not let you change them while one is
+trading: stop it, change what you want, and start it again. That is two clicks and no restart.
 
 **It never asks for your wallet's key, and could not accept one.** A key belongs in a file on this
 computer, not in a browser, where an extension, a password manager or a shared screen can reach it.
 Paste yours into `argonaut-key.txt` yourself, or have the page make the bot
 [a capped key](#use-a-capped-key) of its own, which is written here and never shown to the page.
 
-Either way, see the prices you would quote:
+`run` below is the same desk without the page, which is what a container or a server wants. Either
+way, see the prices you would quote:
 
 ```
 node cli.js run --dry-run
@@ -144,11 +150,8 @@ never sent to the page. The bot serves it from your own computer, and no other c
 The link changes each time the bot starts. Keep it to yourself, because whoever has it on this computer
 can stop your bot.
 
-`--port` moves the page from 4400, and `--no-page` runs without it. The same options work for
-`setup`, which serves the settings form on that port instead of this page.
-
-Settings are read once, when the bot starts, so `setup` changes nothing that is already running:
-stop the bot, change what you want, and start it again.
+`--port` moves the page from 4400, and `--no-page` runs without it. Both work for `desk` too, which
+serves the settings form on that port and this page at `/monitor`.
 
 ## Settings
 

@@ -12,7 +12,7 @@ const { createEmptyKeyFile, createKeyFile, loadSigningKey } = require("./src/key
 const USAGE = `Argonaut: quote stablecoin swaps on Hoyena from your own wallet
 
   node cli.js init            make an argonaut.json to edit and an empty file for your key
-  node cli.js setup           fill those in from a page in your browser, instead of by hand
+  node cli.js desk            do all of it from a page in your browser: settings, then start and watch
   node cli.js run --dry-run   print the prices you would quote; sends nothing, needs no account
   node cli.js check           test your wallet and price feeds
   node cli.js signup          print the details to send Hoyena; nothing in it is secret
@@ -61,10 +61,14 @@ function signup(config, address) {
   return { chain: config.pairs[0].chain, signingKey: address, pairs: config.pairs.map((p) => p.pair), accounts, capabilities: ["quote", "fill"] };
 }
 
-/** The setup page's own answers. Each one is what the equivalent command does, so what an
- *  operator sees in a browser cannot drift from what they would see in a terminal. */
-function serveSetup(file, port) {
+/** The page that is a desk's whole life: settings, then starting, watching and stopping.
+ *
+ *  Each answer is what the equivalent command does, so what an operator sees in a browser cannot
+ *  drift from what they would see in a terminal. */
+function serveDesk(file, port) {
   const setup = require("./src/setup");
+  const { createConsole } = require("./src/console");
+  const desk = createConsole(file);
   const ready = () => {
     const config = loadConfig(file);
     const signingKey = loadSigningKey(config.keyFile);
@@ -72,6 +76,7 @@ function serveSetup(file, port) {
   };
   return startPage({
     port,
+    desk,
     setup: {
       state: () => setup.state(file),
       save: (settings) => setup.save(file, settings),
@@ -91,10 +96,14 @@ function serveSetup(file, port) {
       },
     },
   }).then((page) => {
-    console.log(`Set your bot up in a browser on this computer: ${page.url}
+    console.log(`Your desk, in a browser on this computer: ${page.url}
 
-Keep that link to yourself: whoever opens it on this computer can change your settings. It changes
-each time this starts. Press Ctrl-C when you are done, then: node cli.js run --dry-run`);
+Set it up there, start it when you are ready, and watch it from the same page. Keep that link to
+yourself: whoever opens it on this computer can change your settings and start your desk. It
+changes each time this starts. Ctrl-C stops the desk and this page together.`);
+    const bye = () => { desk.stop(); page.close(); process.exit(0); };
+    process.once("SIGINT", bye);
+    process.once("SIGTERM", bye);
     return undefined;
   });
 }
@@ -106,7 +115,7 @@ async function main(argv) {
   });
   const [command, ...rest] = positionals;
   if (values.help || !command) return console.log(USAGE);
-  if (rest.length || !["init", "setup", "run", "check", "signup", "capped-key"].includes(command)) throw new Error(`unknown command\n\n${USAGE}`);
+  if (rest.length || !["init", "desk", "run", "check", "signup", "capped-key"].includes(command)) throw new Error(`unknown command\n\n${USAGE}`);
 
   const port = values.port === undefined ? DEFAULT_PORT : Number(values.port);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("--port must be a number between 1 and 65535");
@@ -120,7 +129,7 @@ async function main(argv) {
   // Before `run`, because this is the one command that must work with no settings yet, settings
   // that do not load, or no key: putting it after `loadConfig` would mean the page that exists to
   // fix a broken file could not start while the file was broken.
-  if (command === "setup") return serveSetup(file, port);
+  if (command === "desk") return serveDesk(file, port);
   const dryRun = !!values["dry-run"];
   if (!fs.existsSync(file)) throw new Error(`${file} does not exist; run "node cli.js init" first`);
   const config = loadConfig(file);

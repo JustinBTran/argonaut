@@ -139,19 +139,51 @@ function showSecrets() {
     el("span", "note", ` — ${s.why}`))));
 }
 
+/** Nothing on the form may be touched while a desk is trading, because it read these settings
+ *  when it started and will not read them again. Shown rather than discovered on a failed save. */
+function lock(on) {
+  for (const node of document.querySelectorAll("#settings input, #settings select, #settings button")) {
+    node.disabled = on;
+  }
+  $("make-key").disabled = on;
+}
+
 function render() {
-  $("lede").textContent = state.exists
-    ? `Editing ${state.file}.`
-    : `No settings yet. This will write ${state.file}.`;
+  const live = !!state.locked;
+  $("lede").textContent = live
+    ? "Your desk is trading. Stop it to change anything here."
+    : state.exists
+      ? `Editing ${state.file}.`
+      : `No settings yet. This will write ${state.file}.`;
   $("problem").hidden = !state.problem;
   $("problem-text").textContent = state.problem || "";
   $("settings").hidden = false;
-  $("next").hidden = !state.ready;
+  $("next").hidden = !state.ready || live;
+  $("running").hidden = !live;
+  $("start").hidden = !state.canStart || !state.ready || live;
+  $("start-note").textContent = state.key.address
+    ? `A dry run sends nothing and needs no key. Going live quotes for real, signing as ${state.key.address}.`
+    : "A dry run sends nothing and needs no key. Going live needs a key in your key file first.";
+  $("start-live").disabled = !state.key.address;
+  lock(live);
   showKey();
   showSecrets();
   draw();
 }
 
+/** Keep the hash, which is what authorises the page, when moving between its two views. */
+const go = (where) => { location.href = `${where}${location.hash}`; };
+
+async function startDesk(dryRun, button) {
+  button.disabled = true;
+  try {
+    await ask("/start", { method: "POST", body: { dryRun } });
+    go("/monitor");
+  } catch (e) {
+    failed("The desk could not start", e);
+    button.disabled = false;
+  }
+}
 
 async function load() {
   state = await ask("/settings");
@@ -231,6 +263,22 @@ $("run-check").addEventListener("click", async () => {
     failed("The test could not run", e);
   } finally {
     $("run-check").disabled = false;
+  }
+});
+
+for (const [id, dryRun] of [["start-dry", true], ["start-live", false]]) {
+  $(id).addEventListener("click", (e) => startDesk(dryRun, e.currentTarget));
+}
+$("to-monitor").addEventListener("click", (e) => { e.preventDefault(); go("/monitor"); });
+$("stop-desk").addEventListener("click", async () => {
+  $("stop-desk").disabled = true;
+  try {
+    await ask("/stop", { method: "POST" });
+    await load();
+  } catch (e) {
+    failed("The desk could not be stopped", e);
+  } finally {
+    $("stop-desk").disabled = false;
   }
 });
 
