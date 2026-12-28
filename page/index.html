@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Argonaut</title>
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="page.css">
+</head>
+<body data-state="connecting">
+<header>
+  <div class="top"><img src="icon.svg" alt="" width="28" height="28"><span>Argonaut</span><button id="stop" type="button" hidden>Stop trading</button></div>
+  <h1 id="headline" aria-live="polite">Reading the bot's status</h1>
+  <p id="explain"></p>
+</header>
+<main id="main" hidden>
+  <section aria-label="Prices" id="pairs"></section>
+  <div class="columns">
+    <section id="wallet">
+      <h2>Available to trade</h2>
+      <dl id="balances"></dl>
+      <p id="balance-note" class="note"></p>
+      <p class="note">Trading wallet<br><code id="address"></code></p>
+    </section>
+    <section>
+      <h2>Recent swaps</h2>
+      <p id="no-swaps" class="note"></p>
+      <ol id="swaps"></ol>
+      <p id="since" class="note"></p>
+    </section>
+  </div>
+</main>
+<dialog id="confirm" aria-labelledby="confirm-title">
+  <h2 id="confirm-title">Stop trading?</h2>
+  <p>The bot takes its prices down and signs nothing more. A swap it has already signed may still go through. To start again, press Ctrl-C where the bot is running, then run it again.</p>
+  <p id="stop-failed" role="alert"></p>
+  <div><button id="cancel" type="button">Keep trading</button><button id="really" type="button">Stop trading</button></div>
+</dialog>
+<noscript>This page needs JavaScript to show what the bot is doing.</noscript>
+<script src="page.js"></script>
+</body>
+</html>

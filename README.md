@@ -115,8 +115,20 @@ SOLANA_RPC_URL=...
 `SOLANA_RPC_URL` is optional but worth setting. The public endpoint is rate limited, and the bot reads
 your balances through it.
 
-**5. Start it.** `node cli.js run`. Look for `maker_desk_connected`. Ctrl-C stops it, and Hoyena drops
-your prices as soon as it disconnects.
+**5. Start it.** `node cli.js run`. It prints a link to [its page](#see-what-it-is-doing), which should
+say it is quoting. Ctrl-C stops it, and Hoyena drops your prices as soon as it disconnects.
+
+## See what it is doing
+
+`run` prints a link to a page in your browser: whether the bot is quoting, or why not, your prices beside
+the market rate, what you have left to trade, and recent swaps. It works in a dry run too.
+
+You can stop trading from the page, and nothing else. Settings stay in `argonaut.json`, and your keys are
+never sent to the page. The bot serves it from your own computer, and no other computer can open it.
+The link changes each time the bot starts. Keep it to yourself, because whoever has it on this computer
+can stop your bot.
+
+`--port` moves the page from 4400, and `--no-page` runs without it.
 
 ## Settings
 
@@ -173,6 +185,8 @@ With Docker, put `argonaut.json`, the key file and `.env` in one folder that the
 docker build -t hoyena-argonaut .
 docker run -d --restart unless-stopped -v "$PWD/my-argonaut:/data:ro" hoyena-argonaut
 ```
+
+The page cannot be reached from outside the container, so use the log there.
 
 The bot reconnects by itself when the connection drops. Run only one copy per key: two would
 overwrite each other's prices. It logs one JSON object per line. The ones to watch:

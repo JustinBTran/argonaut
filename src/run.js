@@ -6,6 +6,7 @@ const { createDesk } = require("./desk");
 const { createFeed, watchJumps } = require("./feeds");
 const { venuePrices, shiftDecimal } = require("./prices");
 const { createConnection } = require("./connection");
+const { createStatus } = require("./status");
 const { createTableReader, createBlockhashes, createBalances } = require("./chain");
 
 const BALANCE_MS = 5000;
@@ -44,9 +45,11 @@ function dryStream(pairs, log) {
 // A dry run is never asked to sign, and could not if it were.
 const NO_KEY = { address: "dry-run", sign: async () => { throw new Error("a dry run signs nothing"); } };
 
-/** Start the desk. Resolves, once its first readings are in, to `{ desk, stop }`. */
-async function run(config, { signingKey, dryRun = false, log = jsonLog } = {}) {
+/** Start the desk. Resolves, once its first readings are in, to `{ desk, status, halt, stop }`. */
+async function run(config, { signingKey, dryRun = false, log: write = jsonLog } = {}) {
   if (!dryRun && !config.apiKey) throw new Error("HOYENA_MAKER_API_KEY is required; Hoyena issues it when you are signed up");
+  const status = createStatus({ config, dryRun });
+  const log = (event, fields) => { write(event, fields); status.note(event, fields); };
   const { feed, second } = feedsFor(config, log);
   const stream = dryRun
     ? dryStream(config.pairs, log)
@@ -70,9 +73,10 @@ async function run(config, { signingKey, dryRun = false, log = jsonLog } = {}) {
     lookupTables: createTableReader(config.rpcUrl),
     blockhashes: createBlockhashes(config.rpcUrl),
   });
-  const timers = [setInterval(feed.refresh, config.feed.everySec * 1000)];
-  if (second) timers.push(setInterval(second.refresh, config.secondFeed.everySec * 1000));
-  if (balances) timers.push(setInterval(balances.refresh, BALANCE_MS));
+  status.watch({ desk, feed, stream, balances });
+  const feedTimers = [setInterval(feed.refresh, config.feed.everySec * 1000)];
+  if (second) feedTimers.push(setInterval(second.refresh, config.secondFeed.everySec * 1000));
+  const balanceTimer = balances ? setInterval(balances.refresh, BALANCE_MS) : null;
 
   log("maker_desk_starting", {
     dryRun, signer: dryRun ? null : signingKey.address, pairs: config.pairs.map((p) => p.pair),
@@ -80,15 +84,26 @@ async function run(config, { signingKey, dryRun = false, log = jsonLog } = {}) {
   desk.start();
   if (stream.start) stream.start();
 
+  let halted = false;
+  /** Stop trading for good, but keep reading balances, so a swap signed just before still shows up. */
+  function halt() {
+    if (halted) return;
+    halted = true;
+    feedTimers.forEach(clearInterval);
+    // The desk first, so nothing is signed while the socket is closing. The venue drops this
+    // desk's prices as soon as it closes.
+    desk.stop();
+    if (stream.stop) stream.stop();
+    log("maker_desk_stopped", desk.status());
+  }
+
   return {
     desk,
+    status: status.read,
+    halt,
     stop() {
-      timers.forEach(clearInterval);
-      // The desk first, so nothing is signed while the socket is closing. The venue drops this
-      // desk's prices as soon as it closes.
-      desk.stop();
-      if (stream.stop) stream.stop();
-      log("maker_desk_stopped", desk.status());
+      halt();
+      clearInterval(balanceTimer);
     },
   };
 }

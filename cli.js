@@ -6,6 +6,7 @@ const path = require("path");
 const { parseArgs } = require("util");
 const { loadConfig } = require("./src/config");
 const { withAccounts } = require("./src/chain");
+const { startPage, DEFAULT_PORT } = require("./src/page");
 const { createEmptyKeyFile, createKeyFile, loadSigningKey } = require("./src/keys");
 
 const USAGE = `Argonaut: quote stablecoin swaps on Hoyena from your own wallet
@@ -18,6 +19,8 @@ const USAGE = `Argonaut: quote stablecoin swaps on Hoyena from your own wallet
   node cli.js capped-key      optional: make a key that can spend only what another wallet approves
 
   --config <file>             use this file instead of ./argonaut.json
+  --port <number>             where "run" puts its page for your browser; 4400 unless you set it
+  --no-page                   run without the page
 
 Secrets come from the environment, or from a .env file beside argonaut.json:
   HOYENA_MAKER_API_KEY   issued by Hoyena when you are signed up
@@ -60,11 +63,14 @@ function signup(config, address) {
 async function main(argv) {
   const { values, positionals } = parseArgs({
     args: argv, allowPositionals: true,
-    options: { config: { type: "string" }, "dry-run": { type: "boolean" }, help: { type: "boolean", short: "h" } },
+    options: { config: { type: "string" }, "dry-run": { type: "boolean" }, port: { type: "string" }, "no-page": { type: "boolean" }, help: { type: "boolean", short: "h" } },
   });
   const [command, ...rest] = positionals;
   if (values.help || !command) return console.log(USAGE);
   if (rest.length || !["init", "run", "check", "signup", "capped-key"].includes(command)) throw new Error(`unknown command\n\n${USAGE}`);
+
+  const port = values.port === undefined ? DEFAULT_PORT : Number(values.port);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("--port must be a number between 1 and 65535");
 
   const file = path.resolve(values.config || "argonaut.json");
   if (command === "init") return init(file);
@@ -84,6 +90,15 @@ async function main(argv) {
     const stop = () => { desk.stop(); process.exit(0); };
     process.once("SIGINT", stop);
     process.once("SIGTERM", stop);
+    if (!values["no-page"]) {
+      // The log is on stdout, one JSON object per line, so this goes beside it and not into it.
+      try {
+        const page = await startPage({ status: desk.status, halt: desk.halt, port });
+        console.error(`\nSee your bot in a browser on this computer: ${page.url}\n`);
+      } catch (e) {
+        console.error(`The bot is running, but its page could not start: ${e.message}`);
+      }
+    }
     return undefined;
   }
 

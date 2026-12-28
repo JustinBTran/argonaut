@@ -8,6 +8,7 @@ To run it, see [README.md](README.md). To write your own, see [PROTOCOL.md](PROT
 | `last-look.js` | Decides whether you still want the trade at your current price. |
 | `desk.js` | Publishes prices and answers sign requests, using both of the above. |
 | `feeds.js`, `prices.js` | Where rates come from, the jump check, and converting to Hoyena's units. |
+| `status.js`, `page.js` | What the bot is doing in plain words, and the page that shows it. The page itself is in `page/`. |
 | `chain.js`, `connection.js`, `keys.js` | Solana, the connection to Hoyena, and the signing key. |
 | `config.js`, `check.js`, `run.js` | The settings file, the setup check, and wiring it together. |
 
