@@ -8,6 +8,7 @@ const { loadConfig } = require("./src/config");
 const { withAccounts } = require("./src/chain");
 const { startPage, DEFAULT_PORT } = require("./src/page");
 const { createEmptyKeyFile, createKeyFile, loadSigningKey } = require("./src/keys");
+const lockFile = require("./src/lock");
 
 const USAGE = `Argonaut: quote stablecoin swaps on Hoyena from your own wallet
 
@@ -78,7 +79,7 @@ function serveDesk(file, port) {
     port,
     desk,
     setup: {
-      state: () => setup.state(file),
+      state: () => ({ ...setup.state(file), elsewhere: desk.elsewhere() }),
       save: (settings) => setup.save(file, settings),
       makeCappedKey: () => setup.makeCappedKey(file),
       async check() {
@@ -96,6 +97,7 @@ function serveDesk(file, port) {
       },
     },
   }).then((page) => {
+    desk.describe({ page: page.url });
     console.log(`Your desk, in a browser on this computer: ${page.url}
 
 Set it up there, start it when you are ready, and watch it from the same page. Keep that link to
@@ -139,14 +141,26 @@ async function main(argv) {
 
   if (command === "run") {
     const { run } = require("./src/run");
-    const desk = await run(ready, { signingKey, dryRun });
-    const stop = () => { desk.stop(); process.exit(0); };
+    // Before anything connects. `run` and the page's own start share this file, so a desk started
+    // in a terminal and one started from a browser cannot both be live on the same key.
+    const lock = lockFile.take(file, { dryRun, signer: dryRun ? null : signingKey.address, command: "run" });
+    let desk;
+    try {
+      desk = await run(ready, { signingKey, dryRun });
+    } catch (e) {
+      lock.release();
+      throw e;
+    }
+    const stop = () => { desk.stop(); lock.release(); process.exit(0); };
     process.once("SIGINT", stop);
     process.once("SIGTERM", stop);
     if (!values["no-page"]) {
       // The log is on stdout, one JSON object per line, so this goes beside it and not into it.
       try {
         const page = await startPage({ status: desk.status, halt: desk.halt, port });
+        // Written into the lock so that `desk`, finding this one already running, can send an
+        // operator to the page that is actually watching it rather than only naming a pid.
+        lock.describe({ page: page.url });
         console.error(`\nSee your bot in a browser on this computer: ${page.url}\n`);
       } catch (e) {
         console.error(`The bot is running, but its page could not start: ${e.message}`);

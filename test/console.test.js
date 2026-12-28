@@ -185,3 +185,45 @@ describe("the desk page", () => {
   });
 });
 
+describe("a desk running in another process", () => {
+  const lock = require("../src/lock");
+  let dir, file, desk;
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "argonaut-elsewhere-"));
+    file = path.join(dir, "argonaut.json");
+    setup.save(file, VALID, { env: {} });
+    desk = createConsole(file, { start: fakeRun(), env: {} });
+  });
+  afterEach(() => { desk.stop(); fs.rmSync(dir, { recursive: true, force: true }); });
+
+  it("is reported, with the page that is watching it", () => {
+    fs.writeFileSync(lock.fileFor(file), JSON.stringify({
+      pid: process.pid, startedAt: "2026-12-28T07:00:00.000Z", page: "http://127.0.0.1:4400/#abc", dryRun: false,
+    }));
+    const held = desk.elsewhere();
+    expect(held.pid).to.equal(process.pid);
+    expect(held.page).to.equal("http://127.0.0.1:4400/#abc");
+  });
+
+  it("is not reported when the process that held it is gone", () => {
+    fs.writeFileSync(lock.fileFor(file), JSON.stringify({ pid: 2147483646, startedAt: "2026-12-28T07:00:00.000Z" }));
+    expect(desk.elsewhere()).to.equal(null);
+  });
+
+  it("stops this process starting one of its own", async () => {
+    fs.writeFileSync(lock.fileFor(file), JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }));
+    let threw = null;
+    try { await desk.start({ dryRun: true }); } catch (e) { threw = e; }
+    expect(threw && threw.message).to.match(/already running/);
+    expect(desk.running()).to.equal(false);
+  });
+
+  it("is not reported once this process holds the desk itself", async () => {
+    await desk.start({ dryRun: true });
+    expect(desk.elsewhere()).to.equal(null);
+    expect(lock.read(file).pid).to.equal(process.pid);
+    desk.stop();
+    // And the lock goes with it.
+    expect(lock.read(file)).to.equal(null);
+  });
+});

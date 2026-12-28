@@ -212,7 +212,11 @@ docker run -d --restart unless-stopped -v "$PWD/my-argonaut:/data:ro" hoyena-arg
 The page cannot be reached from outside the container, so use the log there.
 
 The bot reconnects by itself when the connection drops. Run only one copy per key: two would
-overwrite each other's prices. It logs one JSON object per line. The ones to watch:
+overwrite each other's prices. A desk writes `.argonaut.lock` beside your settings while it runs, so
+a second one started from the same folder — in another terminal, or from the page — is refused and
+told where the first one is. A desk that was killed outright leaves that file behind; the next one
+checks whether the process is still there and takes it over if it is not. The file cannot catch the
+same key run from another folder or another machine, so that part is still yours to watch. It logs one JSON object per line. The ones to watch:
 
 | Event | Meaning |
 |---|---|
