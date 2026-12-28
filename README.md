@@ -38,6 +38,11 @@ same page then watches it and stops it. Ctrl-C stops the desk and the page toget
 Settings are read when the desk starts, so the page will not let you change them while one is
 trading: stop it, change what you want, and start it again. That is two clicks and no restart.
 
+It opens where you left off. With settings it accepts and nothing running, it says what it is about
+to quote and offers to start, instead of asking you to fill the form in again — "Change settings" is
+there if you want it. With a desk already running from this page, it goes straight to watching it.
+With one running in another process, it says which process, and links to that desk's own page.
+
 **It never asks for your wallet's key, and could not accept one.** A key belongs in a file on this
 computer, not in a browser, where an extension, a password manager or a shared screen can reach it.
 Paste yours into `argonaut-key.txt` yourself, or have the page make the bot

@@ -36,6 +36,9 @@ async function ask(path, { method = "GET", body } = {}) {
 
 let state = null;
 let pairs = [];
+// Whether the operator asked to see the form on settings that are already finished. Nothing is
+// skipped when there is something to fix: "skip the setup" means skip it when it is done.
+let editing = false;
 
 /** One pair's row. The tokens come from the bot, so this cannot offer one it would refuse. */
 function pairRow(pair, index) {
@@ -148,6 +151,17 @@ function lock(on) {
   $("make-key").disabled = on;
 }
 
+/** What a finished desk looks like in one line, so the page can say so instead of asking again. */
+function summarise() {
+  const list = (state.settings.pairs || []).map((p) => {
+    const spread = p.spreadBps === undefined ? 20 : p.spreadBps;
+    return `${p.pair} up to ${p.size} at ${spread / 100}%`;
+  }).join(", ");
+  const feed = state.settings.feed ? state.settings.feed.type : "no feed";
+  const signer = state.key.address ? `, signing as ${state.key.address}` : "";
+  return `${list}, priced from ${feed}${signer}.`;
+}
+
 function render() {
   const live = !!state.locked;
   $("lede").textContent = live
@@ -155,12 +169,29 @@ function render() {
     : state.exists
       ? `Editing ${state.file}.`
       : `No settings yet. This will write ${state.file}.`;
+  // Set up, nothing running, and nothing asked to be changed: offer to start, not to fill a form
+  // in again. The form is still a click away, and anything wrong sends you back into it.
+  const done = state.ready && !live && !state.elsewhere && !editing;
+  $("ready").hidden = !done;
+  if (done) $("ready-text").textContent = summarise();
+  $("ready-live").disabled = !state.key.address;
+
+  const held = state.elsewhere;
+  $("elsewhere").hidden = !held;
+  if (held) {
+    const since = held.startedAt ? ` since ${new Date(held.startedAt).toLocaleString()}` : "";
+    $("elsewhere-text").textContent = `Process ${held.pid} has been running a desk from these settings${since}`
+      + `${held.dryRun ? ", as a dry run" : ""}. This page cannot watch it: it belongs to that process.`;
+    $("elsewhere-page").hidden = !held.page;
+    if (held.page) $("elsewhere-page").href = held.page;
+  }
+
   $("problem").hidden = !state.problem;
   $("problem-text").textContent = state.problem || "";
-  $("settings").hidden = false;
-  $("next").hidden = !state.ready || live;
+  $("settings").hidden = done || !!held;
+  $("next").hidden = !state.ready || live || done || !!held;
   $("running").hidden = !live;
-  $("start").hidden = !state.canStart || !state.ready || live;
+  $("start").hidden = !state.canStart || !state.ready || live || done || !!held;
   $("start-note").textContent = state.key.address
     ? `A dry run sends nothing and needs no key. Going live quotes for real, signing as ${state.key.address}.`
     : "A dry run sends nothing and needs no key. Going live needs a key in your key file first.";
@@ -187,6 +218,9 @@ async function startDesk(dryRun, button) {
 
 async function load() {
   state = await ask("/settings");
+  // A desk this page started is already being watched next door. Nothing here to do, so go there
+  // rather than showing a form that refuses every field.
+  if (state.locked) { go("/monitor"); return; }
   const s = state.settings || {};
   pairs = (s.pairs && s.pairs.length ? s.pairs : [{ chain: Object.keys(state.tokens)[0], pair: "XSGD/USDC", sides: "both", size: "100", spreadBps: 20 }])
     .map((p) => ({ ...p }));
@@ -266,9 +300,10 @@ $("run-check").addEventListener("click", async () => {
   }
 });
 
-for (const [id, dryRun] of [["start-dry", true], ["start-live", false]]) {
+for (const [id, dryRun] of [["start-dry", true], ["start-live", false], ["ready-dry", true], ["ready-live", false]]) {
   $(id).addEventListener("click", (e) => startDesk(dryRun, e.currentTarget));
 }
+$("edit").addEventListener("click", () => { editing = true; render(); });
 $("to-monitor").addEventListener("click", (e) => { e.preventDefault(); go("/monitor"); });
 $("stop-desk").addEventListener("click", async () => {
   $("stop-desk").disabled = true;
