@@ -69,3 +69,26 @@ dialog div { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 12p
 #stop-failed { color: var(--sell); }
 #stop-failed:empty { display: none; }
 @media (max-width: 720px) { .columns { grid-template-columns: minmax(0, 1fr); } }
+
+/* The settings form, which only the setup page shows. `.setpair` and not `.pair`: on the bot's own
+   page a pair is a block of live prices, and sharing the class would mean one of the two pages
+   getting the other's borders the next time either is touched. */
+form section { padding-block: 8px 24px; border-bottom: 1px solid var(--line); margin-bottom: 20px; }
+label { display: block; margin-bottom: 12px; font-weight: 600; }
+input, select { display: block; font: inherit; width: 100%; max-width: 32rem; min-height: 44px; padding: 0 10px; margin-top: 4px; font-weight: 400; background: var(--bg); color: var(--ink); border: 2px solid var(--line); border-radius: 0; }
+input:focus, select:focus { border-color: currentColor; }
+.setpair { border: 2px solid var(--line); padding: 12px 16px 4px; margin-bottom: 12px; }
+.setpair legend { font-weight: 700; padding-inline: 6px; }
+.actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+button.minor { font-weight: 600; border-width: 2px; min-height: 40px; padding: 0 14px; }
+.saved { color: var(--good); font-weight: 650; }
+.problem { border-left: 6px solid var(--sell); padding: 12px 16px; margin-bottom: 20px; }
+.problem h2 { color: var(--sell); }
+.checks { list-style: none; padding: 0; }
+.checks li { padding-block: 6px; border-bottom: 1px solid var(--line); }
+.checks .ok strong { color: var(--good); }
+.checks .bad strong { color: var(--sell); }
+#secret-list { list-style: none; padding: 0; }
+#secret-list li { padding-block: 4px; }
+#secret-list .unset strong { color: var(--soft); }
+#signup { overflow-x: auto; border: 2px solid var(--line); padding: 12px; font: 14px/1.5 ui-monospace, Menlo, Consolas, monospace; }

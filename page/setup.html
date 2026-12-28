@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="referrer" content="no-referrer">
+    <title>Set up your Argonaut desk</title>
+    <link rel="icon" href="/icon.svg">
+    <link rel="stylesheet" href="/page.css">
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>Set up your desk</h1>
+        <p id="lede">Reading your settings…</p>
+      </header>
+
+
+
+      <section id="problem" class="problem" hidden>
+        <h2>Your settings cannot be used yet</h2>
+        <p id="problem-text"></p>
+      </section>
+
+      <form id="settings" hidden>
+        <section>
+          <h2>What to quote</h2>
+          <div id="pairs"></div>
+          <button type="button" id="add-pair" class="minor">Add another pair</button>
+        </section>
+
+        <section>
+          <h2>Where your rate comes from</h2>
+          <p class="note">
+            Argonaut quotes your spread around a market rate you choose. There is no default.
+            Check that your source's terms allow this use: many do not let you build prices from
+            their data or pass it on.
+          </p>
+          <label>Source
+            <select id="feed-type"></select>
+          </label>
+          <div id="feed-http" hidden>
+            <label>Address
+              <input id="feed-url" type="url" inputmode="url" spellcheck="false"
+                     placeholder="https://rates.example.com/latest?from={BASE}&amp;to={QUOTE}">
+            </label>
+            <label>Where the rate is in the answer
+              <input id="feed-path" type="text" spellcheck="false" placeholder="data.rate">
+            </label>
+            <label>Where the answer says when the rate is from
+              <input id="feed-time-path" type="text" spellcheck="false" placeholder="data.updated_at">
+            </label>
+            <p class="note">
+              Leave the last two empty if your own server answers in Argonaut's shape. Use
+              <code>{KEY}</code> in the address or a header to have <code>RATE_API_KEY</code> put in
+              for you, so your key stays out of this file.
+            </p>
+          </div>
+          <p id="feed-note" class="note"></p>
+        </section>
+
+        <section>
+          <h2>Safety</h2>
+          <label>Stop quoting a pair when its rate jumps more than
+            <input id="max-jump" type="number" min="1" max="50" step="1"> hundredths of a percent
+            within five minutes
+          </label>
+          <p class="note">Can be tightened, not loosened. This is what stands between a bad rate and your money.</p>
+        </section>
+
+        <div class="actions">
+          <button type="submit" id="save">Save settings</button>
+          <span id="saved" class="saved" hidden>Saved</span>
+        </div>
+      </form>
+
+      <section id="key" hidden>
+        <h2>The key the bot signs with</h2>
+        <p id="key-text"></p>
+        <p class="note">
+          Argonaut never asks for a key in this page, and this page could not accept one: a wallet
+          key belongs in a file on this computer, not in a browser. Paste yours into the file named
+          above, or have the bot make a key of its own that holds nothing and can spend only what
+          you approve from another wallet.
+        </p>
+        <button type="button" id="make-key" class="minor">Make the bot a capped key</button>
+      </section>
+
+      <section id="secrets" hidden>
+        <h2>From your .env file</h2>
+        <p class="note">Set in the file beside your settings. This page is told whether each one is set, never what it says.</p>
+        <ul id="secret-list"></ul>
+      </section>
+
+      <section id="next" hidden>
+        <h2>Then</h2>
+        <div class="actions">
+          <button type="button" id="run-check" class="minor">Test my wallet and feeds</button>
+          <button type="button" id="show-signup" class="minor">Show what to send Hoyena</button>
+        </div>
+        <div id="check-results"></div>
+        <pre id="signup" hidden></pre>
+      </section>
+
+
+    </main>
+    <script src="/setup.js"></script>
+  </body>
+</html>
