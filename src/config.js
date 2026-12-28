@@ -107,8 +107,14 @@ function readFeed(feed, where, env) {
   return { ...feed, everySec, maxAgeSec };
 }
 
-function loadConfig(file, { env = process.env } = {}) {
-  const raw = JSON.parse(fs.readFileSync(file, "utf8"));
+/** Settings already parsed, checked as strictly as a file's would be.
+ *
+ *  Split out from `loadConfig` so the setup page can check what an operator is about to save
+ *  before it is written: the page and the bot must agree on what is valid, and the only way to be
+ *  sure of that is for both to run this. `file` is still taken, because a message that names the
+ *  setting without naming the file it is in is half an answer, and `keyFile` is resolved against
+ *  the folder that file sits in. */
+function readConfig(raw, { file = "argonaut.json", env = process.env } = {}) {
   onlyKnown(raw, FIELDS, file);
   if (!Array.isArray(raw.pairs) || !raw.pairs.length) throw new Error(`${file} needs at least one pair`);
   const pairs = raw.pairs.map((p, i) => expandPair(p, `pairs[${i}]`));
@@ -141,4 +147,8 @@ function loadConfig(file, { env = process.env } = {}) {
   };
 }
 
-module.exports = { loadConfig, DEFAULT_VENUE };
+function loadConfig(file, { env = process.env } = {}) {
+  return readConfig(JSON.parse(fs.readFileSync(file, "utf8")), { file, env });
+}
+
+module.exports = { loadConfig, readConfig, DEFAULT_VENUE, FIELDS, PAIR_FIELDS, SIDES };
