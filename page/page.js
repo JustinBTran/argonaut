@@ -73,6 +73,9 @@ function swapRow(w, s) {
     el("span", "note", [new Date(w.at).toLocaleTimeString(), why].filter(Boolean).join(" · ")), el("span", "note", proof));
 }
 
+// The last status the page drew, so that asking "stop?" can describe what stopping will do.
+let last = null;
+
 function show(s) {
   document.body.dataset.state = s.state;
   const [title, text] = headline(s);
@@ -80,7 +83,9 @@ function show(s) {
   if ($("headline").textContent !== title) $("headline").textContent = title;
   $("explain").textContent = text;
   document.title = `${title} · Argonaut`;
-  $("stop").hidden = s.state === "stopped" || s.dryRun;
+  $("stop").hidden = s.state === "stopped" || (s.dryRun && !s.managed);
+  $("stop").textContent = s.dryRun ? "Stop the dry run" : "Stop trading";
+  last = s;
   $("main").hidden = false;
   $("pairs").replaceChildren(...s.pairs.map((p) => pairSection(p, s)));
 
@@ -145,8 +150,22 @@ async function poll() {
   setTimeout(poll, EVERY_MS);
 }
 
-$("stop").addEventListener("click", () => { $("stop-failed").textContent = ""; $("confirm").showModal(); });
-$("cancel").addEventListener("click", () => $("confirm").close());
+$("stop").addEventListener("click", () => {
+  const dry = !!(last && last.dryRun);
+  const managed = !!(last && last.managed);
+  $("confirm-title").textContent = dry ? "Stop the dry run?" : "Stop trading?";
+  $("confirm-what").textContent = dry
+    // Nothing was ever sent, so there is nothing to unwind and nothing to warn about.
+    ? "Nothing has been sent to Hoyena, so there is nothing to undo. This takes you back to your settings."
+    : managed
+      ? "The bot takes its prices down and signs nothing more. A swap it has already signed may still go through. This takes you back to your settings, where you can start it again."
+      : "The bot takes its prices down and signs nothing more. A swap it has already signed may still go through. To start again, press Ctrl-C where the bot is running, then run it again.";
+  $("keep").textContent = dry ? "Keep it running" : "Keep trading";
+  $("really").textContent = dry ? "Stop the dry run" : "Stop trading";
+  $("stop-failed").textContent = "";
+  $("confirm").showModal();
+});
+$("keep").addEventListener("click", () => $("confirm").close());
 $("really").addEventListener("click", async () => {
   $("really").disabled = true;
   try {
