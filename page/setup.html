@@ -102,7 +102,23 @@
         <pre id="signup" hidden></pre>
       </section>
 
+      <section id="start" hidden>
+        <h2>Start</h2>
+        <p class="note" id="start-note"></p>
+        <div class="actions">
+          <button type="button" id="start-dry" class="minor">Start a dry run</button>
+          <button type="button" id="start-live">Go live</button>
+        </div>
+      </section>
 
+      <section id="running" hidden>
+        <h2>Your desk is trading</h2>
+        <p class="note">Settings cannot be changed while it runs: it reads them when it starts.</p>
+        <div class="actions">
+          <a id="to-monitor" href="/monitor">Watch it</a>
+          <button type="button" id="stop-desk" class="minor">Stop trading</button>
+        </div>
+      </section>
     </main>
     <script src="/setup.js"></script>
   </body>

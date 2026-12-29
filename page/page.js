@@ -25,7 +25,9 @@ function headline(s) {
     case "refused": return ["Hoyena turned the bot away", `Hoyena says: ${s.refusal}. The bot keeps trying.`];
     case "connecting": return ["Connecting to Hoyena", "Nobody can see your prices yet. The bot keeps trying."];
     case "dry-run": return ["Dry run", "These are the prices you would quote. Nothing is sent to Hoyena."];
-    default: return ["Trading is stopped", "Your prices are down. To start again, press Ctrl-C where the bot is running, then run it again."];
+    default: return ["Trading is stopped", s.managed
+      ? "Your prices are down. Go back to your settings to start it again."
+      : "Your prices are down. To start again, press Ctrl-C where the bot is running, then run it again."];
   }
 }
 
@@ -97,7 +99,9 @@ function show(s) {
     $("swaps").dataset.seen = seen;
     $("swaps").replaceChildren(...s.swaps.map((w) => swapRow(w, s)));
   }
-  $("since").textContent = `Since the bot started, ${new Date(s.startedAt).toLocaleString()}. Older swaps are in its log.`;
+  $("since").textContent = s.startedAt
+    ? `Since the bot started, ${new Date(s.startedAt).toLocaleString()}. Older swaps are in its log.`
+    : "";
 }
 
 /** Nothing on the page can be trusted, so none of it stays. */
@@ -126,6 +130,10 @@ async function refresh(path, method) {
   const mine = latest;
   const s = await ask(path, method);
   if (mine !== latest) return;
+  // A desk that has been let go rather than only halted: its settings can be changed again, and
+  // that is where the operator is going next. The hash goes too, because it is what authorises
+  // either view.
+  if (s && s.released) { location.href = `/${location.hash}`; return; }
   if (s) show(s);
   else lost("This link does not work", "The bot makes a new link each time it starts. Open the one it printed last.");
 }
