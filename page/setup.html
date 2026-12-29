@@ -15,7 +15,27 @@
         <p id="lede">Reading your settings…</p>
       </header>
 
+      <section id="elsewhere" hidden>
+        <h2>A desk is already running</h2>
+        <p id="elsewhere-text"></p>
+        <div class="actions">
+          <a id="elsewhere-page" href="#" hidden>Open the page watching it</a>
+        </div>
+        <p class="note">
+          Only one desk may run on one key: two overwrite each other's prices. Stop that one before
+          starting another.
+        </p>
+      </section>
 
+      <section id="ready" hidden>
+        <h2>Everything is set up</h2>
+        <p id="ready-text"></p>
+        <div class="actions">
+          <button type="button" id="ready-dry" class="minor">Start a dry run</button>
+          <button type="button" id="ready-live">Go live</button>
+          <button type="button" id="edit" class="minor">Change settings</button>
+        </div>
+      </section>
 
       <section id="problem" class="problem" hidden>
         <h2>Your settings cannot be used yet</h2>
