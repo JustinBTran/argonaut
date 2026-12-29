@@ -14,6 +14,7 @@
 const { loadConfig } = require("./config");
 const { loadSigningKey } = require("./keys");
 const { withAccounts } = require("./chain");
+const lockFile = require("./lock");
 
 // What the monitor is shown when there is no desk. The same fields a running one has, so the page
 // renders "stopped" from the shape it already knows rather than from a special case.
@@ -27,6 +28,7 @@ function createConsole(file, { start: startDesk = null, env = process.env } = {}
   const run = startDesk || ((...args) => require("./run").run(...args));
   let desk = null;
   let starting = false;
+  let lock = null;
 
   /** Read the settings and the key the way `run` would, so a refusal here reads the same. */
   async function ready(dryRun) {
@@ -38,6 +40,13 @@ function createConsole(file, { start: startDesk = null, env = process.env } = {}
 
   return {
     running: () => !!desk,
+    /** A desk running from these settings in ANOTHER process, which this one cannot report on --
+     *  only point at. Null when this process holds it, or when nobody does. */
+    elsewhere() {
+      if (desk) return null;
+      const held = lockFile.read(file);
+      return held && !held.stale ? { pid: held.pid, startedAt: held.startedAt || null, page: held.page || null, dryRun: !!held.dryRun } : null;
+    },
     /** The desk's own status, or the idle shape when there is none.
      *
      *  `managed` is how the monitor knows it is not looking at a desk started from a terminal: a
@@ -54,7 +63,15 @@ function createConsole(file, { start: startDesk = null, env = process.env } = {}
       starting = true;
       try {
         const { config, signingKey } = await ready(dryRun);
-        desk = await run(config, { signingKey, dryRun });
+        // Taken before the desk exists, so a second process cannot get as far as connecting.
+        lock = lockFile.take(file, { dryRun, signer: signingKey ? signingKey.address : null });
+        try {
+          desk = await run(config, { signingKey, dryRun });
+        } catch (e) {
+          lock.release();
+          lock = null;
+          throw e;
+        }
         return { running: true, dryRun };
       } catch (e) {
         desk = null;
@@ -69,8 +86,12 @@ function createConsole(file, { start: startDesk = null, env = process.env } = {}
       if (!desk) return { running: false, released: true };
       desk.stop();
       desk = null;
+      if (lock) { lock.release(); lock = null; }
       return { running: false, released: true };
     },
+
+    /** Say where this desk's page is, so another process that finds the lock can point at it. */
+    describe(more) { if (lock) lock.describe(more); },
   };
 }
 
