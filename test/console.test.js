@@ -45,6 +45,18 @@ describe("the desk console", () => {
     expect(s.managed).to.equal(true);
   });
 
+  it("says a running dry run is managed, so the monitor keeps a way out of it", async () => {
+    setup.save(file, VALID, { env: {} });
+    await desk.start({ dryRun: true });
+    const s = desk.status();
+    // The monitor hides "stop" on a dry run, because `run --dry-run` has nothing to stop. One
+    // started from the page does: that button is the only way back to the settings, so the
+    // monitor needs both of these to tell the two apart.
+    expect(s.dryRun).to.equal(true);
+    expect(s.managed).to.equal(true);
+    desk.stop();
+  });
+
   it("will not start without settings the bot would accept", async () => {
     let threw = null;
     try { await desk.start({ dryRun: true }); } catch (e) { threw = e; }
